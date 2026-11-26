@@ -1,8 +1,16 @@
 {
-  "agent": {
-    "name": "Easyskill macOS Agent",
-    "script": "run-agent.sh",
-    "run_mode": "launchd + cron",
-    "node_required": true
-  }
+  "serverUrl": "http://3.111.38.240/",
+  "agentKey": "6138abd7e31445f9e92c04a55087517fc1869699d2128b04b78cd18381506545",
+  "machineName": "",
+  "sendInterval": 10000,
+  "batchSize": 50,
+  "maxQueue": 50000,
+  "screenshotInterval": 120000,
+  "screenshotMaxWidth": 1920,
+  "screenshotQuality": 70,
+  "idleThreshold": 300000,
+  "enableScreenshots": true,
+  "enableKeystrokeTracking": false,
+  "processPollInterval": 300000,
+  "networkPollInterval": 300000
 }

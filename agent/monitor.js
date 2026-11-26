@@ -1,18 +1,16 @@
+'use strict';
 const EventEmitter = require('events');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const http = require('http');
-const https = require('https');
 
 const { parseArgs, applyProfile, loadConfig, userTag, appendLog, statePath } = require('./lib');
 
 const AGENT_VERSION = '2.2.1';
 
-// Session context flags (--profile/--user/--session) must be applied before any
-// monitor reads os.homedir() / process.env.LOCALAPPDATA, otherwise a supervisor
-// launching us from Session 0 would pollute the SYSTEM profile instead of the
-// logged-in employee's.
+// Session context flags must be applied before any monitor reads os.homedir()
+// or process.env vars, otherwise a supervisor launching us from a different
+// context would pollute the wrong user.
 const cliArgs = parseArgs(process.argv.slice(2));
 applyProfile(cliArgs.profile, cliArgs.user, cliArgs.session);
 
@@ -41,6 +39,9 @@ class MonitoringAgent extends EventEmitter {
     if (this.config.outboxFile) {
       this.outboxPath = statePath(this.config.outboxFile);
     }
+
+    this.platform = process.platform;
+    this.isMacOS = process.platform === 'darwin';
   }
 
   log(message) {
@@ -174,12 +175,12 @@ class MonitoringAgent extends EventEmitter {
     return new Promise((resolve, reject) => {
       let url;
       try {
-        url = new URL(this.config.serverUrl.replace(/\/+$/, '') + endpoint);
+        url = new URL(this.config.serverUrl + endpoint);
       } catch (e) {
         return reject(new Error('invalid serverUrl: ' + this.config.serverUrl));
       }
       const data = JSON.stringify(body);
-      const client = url.protocol === 'https:' ? https : http;
+      const client = url.protocol === 'https:' ? require('https') : require('http');
       const req = client.request({
         hostname: url.hostname,
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
@@ -224,6 +225,7 @@ class MonitoringAgent extends EventEmitter {
     this.log(`Machine: ${this.config.machineName}`);
     this.log(`Server:  ${this.config.serverUrl}`);
     this.log(`User:    ${this.userName} (session ${this.sessionId || 'n/a'})`);
+    this.log(`Platform: ${this.platform}${this.isMacOS ? ' (macOS)' : ''}`);
 
     this.loadOutbox();
     this.isRunning = true;
@@ -233,26 +235,37 @@ class MonitoringAgent extends EventEmitter {
     this.sendHeartbeat();
     this.flushEvents();
 
-    const { ActivityMonitor } = require('./monitors/activity-monitor');
-    const { WebsiteMonitor } = require('./monitors/website-monitor');
-    const { FileMonitor } = require('./monitors/file-monitor');
-    const { SystemMonitor } = require('./monitors/system-monitor');
-    const { ScreenshotMonitor } = require('./monitors/screenshot-monitor');
-    const { UsbMonitor } = require('./monitors/usb-monitor');
-
-    this.monitors.activity = new ActivityMonitor(this);
-    this.monitors.website = new WebsiteMonitor(this);
-    this.monitors.file = new FileMonitor(this);
-    this.monitors.system = new SystemMonitor(this);
-    this.monitors.screenshot = new ScreenshotMonitor(this);
-    this.monitors.usb = new UsbMonitor(this);
-
-    for (const [name, monitor] of Object.entries(this.monitors)) {
+    if (this.isMacOS) {
+      const macos = require('./monitors/macos');
+      this.monitors.macos = new macos.MacosAgent(this);
       try {
-        await monitor.start();
-        this.log(`Monitor started: ${name}`);
+        await this.monitors.macos.start();
+        this.log('Monitor started: macos');
       } catch (e) {
-        this.log(`Error starting ${name} monitor: ${e.message}`);
+        this.log(`Error starting macos monitor: ${e.message}`);
+      }
+    } else {
+      const { ActivityMonitor } = require('./monitors/activity-monitor');
+      const { WebsiteMonitor } = require('./monitors/website-monitor');
+      const { FileMonitor } = require('./monitors/file-monitor');
+      const { SystemMonitor } = require('./monitors/system-monitor');
+      const { ScreenshotMonitor } = require('./monitors/screenshot-monitor');
+      const { UsbMonitor } = require('./monitors/usb-monitor');
+
+      this.monitors.activity = new ActivityMonitor(this);
+      this.monitors.website = new WebsiteMonitor(this);
+      this.monitors.file = new FileMonitor(this);
+      this.monitors.system = new SystemMonitor(this);
+      this.monitors.screenshot = new ScreenshotMonitor(this);
+      this.monitors.usb = new UsbMonitor(this);
+
+      for (const [name, monitor] of Object.entries(this.monitors)) {
+        try {
+          await monitor.start();
+          this.log(`Monitor started: ${name}`);
+        } catch (e) {
+          this.log(`Error starting ${name} monitor: ${e.message}`);
+        }
       }
     }
 

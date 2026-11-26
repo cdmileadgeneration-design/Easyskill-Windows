@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.easyskill.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__PREFIX__/node</string>
+    <string>__PREFIX__/entry.js</string>
+    <string>--monitor</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>__PREFIX__</string>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>__PREFIX__/launchd-out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>__PREFIX__/launchd-err.log</string>
+
+  <key>ProcessType</key>
+  <string>Interactive</string>
+
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+
+  <key>LimitLoadToSessionType</key>
+  <array>
+    <string>Aqua</string>
+  </array>
+</dict>
+</plist>

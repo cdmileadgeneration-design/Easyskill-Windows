@@ -1,40 +1,90 @@
-macOS Agent — Quick Start
-==========================
+macOS Agent — what this folder is
+===================================
 
-This folder already contains the Node.js monitor (the same agent core used on
-Windows, in agent/). The macOS entrypoint is:
+This is a fresh macOS agent that sends the same kinds of events to the same
+dashboard as the Windows agent:
 
-  bash run-agent.sh
+  - foreground app + window title usage segments (start/end/duration)
+  - idle start/end events
+  - screenshots every 2 minutes, encrypted and base64-encoded
+  - website visits from Chrome / Safari / Firefox history
+  - file activity in ~/Desktop, ~/Documents, ~/Downloads
+  - mounted USB volume connect/disconnect
+  - process + network + installed-app snapshots
+  - system start / shutdown heuristics
 
-That runs agent/entry.js, which dispatches to supervisor.js unless --monitor is
-passed, and with no args it runs the monitor (foreground). Use it from cron or
-launchd; do not rely on Windows-style install-service.exe here.
+The macOS agent runs from the same `agent/` folder as the Windows agent, but it
+uses its own macOS config (`config.macos.json`) and its own macOS monitor files
+under `agent/monitors/macos/`. The Windows agent files are unchanged.
 
-Cron example (run every minute; the agent buffers and sends on its own timer):
-  * * * * * cd /path/to/agent && bash run-agent.sh >> /tmp/easyskill-agent-cron.log 2>&1
+What you have now
+-----------------
 
-Launchd (recommended for continuous self-healing) is the better fit because it
-can auto-restart on exit and keep the agent alive across sleep/wake. Create a
-LaunchAgent plist that calls the same bash run-agent.sh command; that is the
-macOS equivalent of the Windows service. The agent itself already persists events
-locally (outbox) and retries sending, so short network outages are handled.
+  - `agent/monitor.js` - single cross-platform monitor entrypoint; dispatches to
+    `agent/monitors/macos/` when `process.platform === 'darwin'`, otherwise uses
+    the existing Windows monitors.
+  - `agent/lib.js` - rewritten as a macOS-friendly shared runtime; `applyProfile`
+    is now a no-op on non-Windows.
+  - `agent/config.macos.json` - macOS config pointing at the same dashboard.
+  - `agent/monitors/macos/*` - macOS implementations of activity, screenshot,
+    website, system, file, and USB monitors.
+  - `agent/monitors/macos.js` - macOS monitor coordinator used by `monitor.js`.
+  - `agent/com.easyskill.agent.plist` - launchd LaunchAgent template that keeps
+    the agent alive (`KeepAlive`) and runs it in the user session.
+  - `agent/Makefile` - `make install|run|stop|uninstall` helpers for macOS.
+  - `agent/run-agent.sh` - shell entrypoint kept from the earlier macOS work, but
+    the new agent is now launched via Node directly or via the Makefile/plist.
 
-Screenshots and foreground-app tracking on macOS require the agent to run inside
-the user session (not a root daemon), so a per-user LaunchAgent is the right
-place. The monitor is not signed and should not be expected to survive a logout
-or a forced kill beyond what launchd KeepAlive/queue restart can do.
+How to install on macOS
+-----------------------
 
-What is included now:
-  - agent/run-agent.sh (this file's sibling shell wrapper)
-  - agent/config.macos.json (lightweight macOS notes)
-  - agent/monitor.js and monitors/ (Node.js monitor core already present)
+1. Install dependencies on the Mac:
+     cd agent
+     npm install
 
-What is not included:
-  - A macOS build pipeline (tools/build.js is Windows/SEA oriented)
-  - A launchd installer/uninstaller script
-  - macOS-native screenshot/foreground capture beyond the Node monitor's current
-    capability
+2. Install the agent bundle:
+     make install
 
-If you want the macOS agent to be "impossible to kill / self-healing" in the
-ManicTime sense, the realistic path is launchd KeepAlive + a watchdog wrapper
-and a locked install location, not a Node script alone.
+3. Load the agent as a per-user LaunchAgent:
+     launchctl load ~/Library/LaunchAgents/com.easyskill.agent.plist
+
+4. Verify it is running:
+     launchctl list | grep com.easyskill
+     tail -f ~/Library/Application\ Support/EasyskillAgent/agent-*.log
+
+5. Stop / uninstall:
+     make stop
+     make uninstall
+
+Important macOS notes
+---------------------
+
+- Screenshots and foreground-app polling require the agent to run inside the
+  user session with screen recording / accessibility permission. A per-user
+  LaunchAgent (`LimitLoadToSessionType Aqua`) is the right place; a root daemon
+  cannot capture the screen here.
+
+- The agent is not code-signed. Without signing, macOS may gate screen recording
+  and accessibility the first time, and a forced kill can still stop it. The
+  `KeepAlive` plist plus a separate watchdog can improve recoverability, but
+  this is not an immutable "impossible to kill" installation.
+
+- Persistence right now means:
+  - launchd KeepAlive auto-restart on exit
+  - local outbox that survives restarts and replays unsent events
+  - per-user install location under Application Support
+  - Makefile + plist for install/uninstall
+
+What is not included yet
+-------------------------
+
+- A macOS single-binary build (the Windows build is esbuild SEA; macOS would
+  need its own Node-binary + SEA/postject path or just run from source).
+- A launchd watchdog/supervised wrapper beyond KeepAlive.
+- A password-protected uninstall or locked install folder.
+
+If you want the "impossible to kill / self-healing" behavior that ManicTime has
+on Windows, the realistic macOS equivalent is launchd KeepAlive + a separate
+watchdog LaunchAgent that watches and restarts the agent, plus an install that
+uses a protected location and an uninstall gate. That is achievable, but it is a
+follow-up to this folder; this commit only lands the agent itself.

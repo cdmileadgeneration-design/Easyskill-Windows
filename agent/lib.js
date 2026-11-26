@@ -27,7 +27,6 @@ function selfCommand(extraArgs = []) {
   return { exe: process.execPath, args };
 }
 
-
 const DEFAULTS = {
   serverUrl: 'http://3.111.38.240/',
   agentKey: '6138abd7e31445f9e92c04a55087517fc1869699d2128b04b78cd18381506545',
@@ -51,9 +50,9 @@ const DEFAULTS = {
 // ---------------------------------------------------------------------------
 // CLI: monitor.js / supervisor.js both accept session context flags so the
 // agent can be started inside any interactive user session by the supervisor.
-//   --profile "C:\Users\jane"   user profile root (drives HOME/APPDATA)
-//   --user jane                 user name (shown on the dashboard)
-//   --session 3                 Windows session id
+//   --profile  path   runtime root that drives HOME / APPDATA / LOCALAPPDATA
+//   --user     name   user name (shown on the dashboard)
+//   --session  id     session id (reported to the dashboard for correlation)
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
   const out = {};
@@ -72,9 +71,9 @@ function parseArgs(argv) {
   return out;
 }
 
-// Point every Windows-sensitive env var at a specific user profile. This must
-// run before os.homedir() / process.env.LOCALAPPDATA are read by any monitor,
-// so the agent behaves as the logged-in user even when launched by SYSTEM.
+// Windows-only: point every profile-dependent env var at a specific user
+// profile so the agent behaves as the logged-in employee even when launched by
+// a SYSTEM process. Safe to call on other platforms; it just does nothing.
 function applyProfile(profile, user, sessionId) {
   if (profile) {
     const root = path.resolve(profile);
@@ -103,7 +102,7 @@ function loadConfig(logger) {
     if (fs.existsSync(CONFIG_PATH)) {
       // Strip a UTF-8 BOM: PowerShell's `Set-Content -Encoding UTF8` adds one
       // and JSON.parse rejects it, which would silently drop the agentKey.
-      const raw = fs.readFileSync(CONFIG_PATH, 'utf8').replace(/^﻿/, '');
+      const raw = fs.readFileSync(CONFIG_PATH, 'utf8').replace(/^\uFEFF/, '');
       const cfg = JSON.parse(raw);
       const merged = { ...DEFAULTS, ...cfg };
       if (!merged.machineName) merged.machineName = os.hostname();
@@ -126,31 +125,10 @@ function userTag(user) {
   return String(user).replace(/[^A-Za-z0-9_.\-]/g, '_').slice(0, 40) || 'default';
 }
 
-// Folder holding the PowerShell helpers (get-foreground-window.ps1, ...).
-// lib.js always sits next to them in source mode (agent\scripts) and shares the
-// executable's directory in the bundled build (esbuild flattens every module
-// into one file, so __dirname is the install folder where deploy.ps1 copies
-// scripts\). Resolving from here therefore works in BOTH build modes, unlike
-// monitors\*.js which would compute <installDir>\..\scripts and find nothing.
-const SCRIPTS_DIR = path.join(__dirname, 'scripts');
-
-function resolveScript(name) {
-  const candidates = [
-    path.join(SCRIPTS_DIR, name),
-    path.join(__dirname, 'scripts', name),
-    // legacy layout: monitors\*.js resolved relative to their own folder
-    path.join(__dirname, '..', 'scripts', name)
-  ];
-  for (const candidate of candidates) {
-    try { if (fs.existsSync(candidate)) return candidate; } catch (e) { /* keep looking */ }
-  }
-  return null;
-}
-
-// Runtime folder the agent (running as the employee) is allowed to write.
-// Keeping it out of the install folder lets deploy.ps1 make everything else
-// read-only for the logged-in user, so they cannot delete or replace the
-// agent while still being able to produce logs and queue events.
+// Agent runtime folder the employee is allowed to write. Keeping it out of the
+// install folder lets deploy.ps1 make everything else read-only for the user,
+// so they cannot delete or replace the agent while still being able to produce
+// logs and queue events.
 const STATE_DIR = path.join(__dirname, 'state');
 
 function statePath(name) {
@@ -170,4 +148,28 @@ function appendLog(file, message, maxBytes = 2 * 1024 * 1024) {
   } catch (e) { /* never let logging kill the agent */ }
 }
 
-module.exports = { DEFAULTS, CONFIG_PATH, STATE_DIR, SCRIPTS_DIR, resolveScript, statePath, parseArgs, applyProfile, loadConfig, userTag, appendLog, RUNNING_BUNDLED, monitorTarget, selfCommand };
+module.exports = {
+  DEFAULTS,
+  CONFIG_PATH,
+  STATE_DIR,
+  SCRIPTS_DIR: path.join(__dirname, 'scripts'),
+  resolveScript: (name) => {
+    const candidates = [
+      path.join(__dirname, 'scripts', name),
+      path.join(__dirname, '..', 'scripts', name)
+    ];
+    for (const candidate of candidates) {
+      try { if (fs.existsSync(candidate)) return candidate; } catch (e) { /* keep looking */ }
+    }
+    return null;
+  },
+  statePath,
+  parseArgs,
+  applyProfile,
+  loadConfig,
+  userTag,
+  appendLog,
+  RUNNING_BUNDLED,
+  monitorTarget,
+  selfCommand
+};
