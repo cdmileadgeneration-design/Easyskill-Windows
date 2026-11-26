@@ -1,0 +1,8 @@
+{
+  "agent": {
+    "name": "Easyskill macOS Agent",
+    "script": "run-agent.sh",
+    "run_mode": "launchd + cron",
+    "node_required": true
+  }
+}
