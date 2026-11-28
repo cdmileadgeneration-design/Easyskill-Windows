@@ -16,6 +16,11 @@ agent/outbox.json
 agent/.build/
 agent/dist/
 
+# macOS SEA build output (mac-deploy/mac-build.sh, postject output)
+agent/mac-deploy/.build/
+agent/mac-deploy/dist/
+agent/mac-deploy/state/
+
 # logs / os noise
 *.log
 .DS_Store

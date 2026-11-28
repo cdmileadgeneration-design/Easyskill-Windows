@@ -16,5 +16,9 @@
   "engines": {
     "node": ">=14"
   },
-  "license": "UNLICENSED"
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "esbuild": "^0.25.10",
+    "postject": "^1.0.0-alpha.6"
+  }
 }

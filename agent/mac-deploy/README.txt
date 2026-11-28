@@ -18,11 +18,13 @@ What you get here
 The single executable
 ---------------------
 
-After a macOS build, the artifact is:
+Prebuilt artifacts (already in this repo):
 
-  agent/mac-deploy/dist/mac-easyskill-agent
+  agent/mac-deploy/dist/mac-easyskill-agent-arm64   Apple Silicon
+  agent/mac-deploy/dist/mac-easyskill-agent-x64     Intel
 
-That executable is the agent. When run on a Mac, it:
+Both are single Mach-O executables with the agent source, dashboard URL, and
+agent key embedded. That executable is the agent. When run on a Mac, it:
 
 - starts with no prompts and no user interaction
 - uses the embedded dashboard URL and agent key
@@ -56,24 +58,28 @@ Dashboard and agent key
 -----------------------
 
 - Dashboard URL embedded in the executable: http://3.111.38.240/
-- Agent key embedded in the executable: 6138abd7e31445f9e99c4a5087517fc1869699d2128b04b78cd18381506545
+- Agent key embedded in the executable: 6138abd7e31445f9e92c04a55087517fc1869699d2128b04b78cd18381506545
 
-Mach-O build on macOS
----------------------
+How the binary was produced
+---------------------------
 
-The single binary is built on macOS with:
+The executable is a Node SEA binary: the agent is bundled to one CommonJS file,
+packed into a SEA blob, and injected into the official macOS Node binary that
+matches the build Node version:
 
-  ./mac-build.sh
+  npx esbuild mac-agent.js --bundle --platform=node --format=cjs \
+    --target=node20 --outfile=.build/bundle.cjs
+  node --experimental-sea-config sea-config.json
+  cp <macos-node-bin> dist/mac-easyskill-agent-arm64
+  npx postject dist/mac-easyskill-agent-arm64 NODE_SEA_BLOB .build/sea-prep.blob \
+    --sentinel-fuse NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2 \
+    --macho-segment-name NODE_SEA
 
-That runs the macOS SEA build using the Mac Agent entry point and produces
-dist/mac-easyskill-agent. The build requires:
+That runs on any OS, because postject only rewrites the Mach-O file. Use the
+same Node version for the blob and the macOS runtime, and repeat per arch.
 
-- macOS
-- Node with SEA support for the target macOS architecture
-- the macOS toolchain used by the Windows SEA build (esbuild + postject)
-
-You cannot produce a macOS Mach-O binary on Windows. Run the build helper on a
-Mac.
+./mac-build.sh still works on a Mac and does the same thing with the local
+Node binary, producing dist/mac-easyskill-agent.
 
 Signing and notarization
 -------------------------
@@ -98,10 +104,30 @@ passed as env vars:
 - MAC_SIGN_IDENTITY
 - AC_APPLE_ID, AC_TEAM_ID, AC_PASSWORD
 
+First run on the Mac (signing required)
+---------------------------------------
+
+The prebuilt binaries are unsigned, because the SEA injection strips the
+signature that shipped with the Node runtime. Apple Silicon macOS refuses to
+exec unsigned code, so sign the file once after copying it over:
+
+  chmod +x mac-easyskill-agent-arm64
+  xattr -d com.apple.quarantine mac-easyskill-agent-arm64 2>/dev/null
+  codesign --force --sign - mac-easyskill-agent-arm64
+
+That is an ad-hoc signature (local, no Apple account). It is enough to run the
+agent on your own Macs. For distribution to other people's Macs without
+Gatekeeper warnings, sign with a Developer ID and notarize using
+build-macos.sh instead.
+
+install.sh does this ad-hoc signing step automatically on the installed copy,
+so installing and running through the installer needs no extra commands.
+
 Install on the Mac
 ------------------
 
-From Terminal, cd into this folder on the Mac and run:
+Put the matching binary next to install.sh on the Mac (keep the arch name), then
+from Terminal in that folder run:
 
   chmod +x install.sh
   ./install.sh

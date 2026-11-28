@@ -14,8 +14,25 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+NAME_ARG=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name|-n) NAME_ARG="$2"; shift 2 ;;
+    --name=*) NAME_ARG="${1#*=}"; shift ;;
+    *) shift ;;
+  esac
+done
+
+ARCH=$(uname -m 2>/dev/null || echo arm64)
+EXECUTABLE=""
+for candidate in "$SCRIPT_DIR/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent" "$SCRIPT_DIR/mac-easyskill-agent"; do
+  if [ -f "$candidate" ]; then
+    EXECUTABLE="$candidate"
+    break
+  fi
+done
+
 TARGET_BASE="$HOME/Library/Application Support/.easyskill-agent"
-EXECUTABLE="$SCRIPT_DIR/dist/mac-easyskill-agent"
 TARGET_BASE_EXECUTABLE="$TARGET_BASE/mac-easyskill-agent"
 STATE_DIR="$TARGET_BASE/state"
 PLIST_DIR="$HOME/Library/LaunchAgents"
@@ -24,9 +41,9 @@ PLIST_PATH="$PLIST_DIR/$PLIST_NAME"
 WATCHDOG_SRC="$SCRIPT_DIR/watchdog.sh"
 UNSTOKEN="$STATE_DIR/.uninstall-token"
 
-if [ ! -f "$EXECUTABLE" ]; then
-  echo "single executable not found at $EXECUTABLE" >&2
-  echo "run ./mac-build.sh on a Mac first, then ./install.sh" >&2
+if [ -z "$EXECUTABLE" ]; then
+  echo "single executable not found for arch $ARCH" >&2
+  echo "expected mac-easyskill-agent-$ARCH next to this script" >&2
   exit 1
 fi
 
@@ -36,6 +53,18 @@ mkdir -p "$STATE_DIR"
 
 cp "$EXECUTABLE" "$TARGET_BASE_EXECUTABLE"
 chmod 700 "$TARGET_BASE_EXECUTABLE"
+
+# The prebuilt binary is unsigned because the SEA blob is injected off-Mac.
+# macOS will not run an unsigned arm64 binary, so ad-hoc sign the installed copy.
+xattr -d com.apple.quarantine "$TARGET_BASE_EXECUTABLE" 2>/dev/null || true
+if command -v codesign >/dev/null 2>&1; then
+  if codesign --force --sign - "$TARGET_BASE_EXECUTABLE" 2>/dev/null; then
+    echo "ad-hoc signed: $TARGET_BASE_EXECUTABLE"
+  else
+    echo "warning: ad-hoc signing failed; the agent may not start until signed" >&2
+  fi
+fi
+
 echo "installed executable to: $TARGET_BASE_EXECUTABLE"
 
 # If a name was passed, write a tiny override file the launch wrapper can read.
