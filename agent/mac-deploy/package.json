@@ -1,1 +1,17 @@
-{"name":"easyskill-mac-agent","version":"2.2.1","private":true,"main":"index.js","scripts":{"start":"node index.js"}}
+{
+  "name": "easyskill-mac-agent",
+  "version": "2.2.1",
+  "description": "Invisible macOS agent bundle that runs at login and sends usage, screenshots, and system events to the Easyskill dashboard",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "start-bg": "./start-bg.sh",
+    "stop-bg": "./stop-bg.sh",
+    "install": "./install.sh",
+    "uninstall": "./uninstall.sh"
+  },
+  "engines": {
+    "node": ">=14"
+  },
+  "license": "UNLICENSED"
+}

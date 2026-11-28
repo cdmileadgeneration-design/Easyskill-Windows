@@ -5,6 +5,11 @@ The Mac agent saves each capture as a downscaled JPEG (max width 1920, quality 7
 before it is encrypted and base64-encoded. That keeps each payload small enough to
 upload reliably over an office connection.
 
+In the hidden bundle, screenshots live under:
+  ~/Library/Application Support/.easyskill-agent/screenshots
+
+And they are taken every 2 minutes by default.
+
 If you change screenshotMaxWidth, screenshotQuality, or enableScreenshots in
 mac-deploy/index.js, keep the same idea in mind: large PNGs from a Retina display
 will be rejected or time out.
