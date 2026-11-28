@@ -1,9 +1,9 @@
 #!/bin/sh
-# Self-healing watchdog for the Mac agent bundle.
+# Self-healing watchdog for the Mac agent executable.
 #
-# This wrapper runs the hidden bundle from its install path, and if the agent
-# process dies or is killed, it restarts it. It is the layer that makes the
-# agent harder to stop on a per-session basis.
+# This wrapper runs the installed single executable, and if the agent process
+# dies or is killed, it restarts it. It is the layer that makes the agent harder
+# to stop on a per-session basis.
 #
 # The watchdog itself is started by install.sh and stopped by uninstall.sh.
 #
@@ -13,15 +13,10 @@ set -e
 
 STATE_DIR="$HOME/Library/Application Support/.easyskill-agent/state"
 BUNDLE_DIR="$HOME/Library/Application Support/.easyskill-agent/agent"
+EXECUTABLE="$HOME/Library/Application Support/.easyskill-agent/mac-easyskill-agent"
 PIDFILE="$STATE_DIR/watchdog.pid"
 AGENT_PIDFILE="$STATE_DIR/agent.pid"
 LOG="$HOME/Library/Application Support/.easyskill-agent/agent.log"
-
-# The bundle path must exist. If it does not, this is not a valid install.
-if [ ! -d "$BUNDLE_DIR" ]; then
-  echo "bundle not installed at $BUNDLE_DIR - uninstall first" >> "$LOG"
-  exit 1
-fi
 
 mkdir -p "$STATE_DIR"
 
@@ -41,18 +36,31 @@ stop_agent() {
 
 start_agent() {
   stop_agent
-  cd "$BUNDLE_DIR"
-  # The bundle uses a fixed dashboard name in its config. If a local override
-  # file was baked in during install, honor it; otherwise let the bundle use
-  # its own configured name.
-  if [ -f "$BUNDLE_DIR/.dashboard-name" ]; then
-    nohup node index.js --name "$(cat "$BUNDLE_DIR/.dashboard-name")" >> "$LOG" 2>&1 &
+
+  if [ -x "$EXECUTABLE" ]; then
+    cd "$HOME/Library/Application Support/.easyskill-agent"
+    if [ -f "$HOME/Library/Application Support/.easyskill-agent/.dashboard-name" ]; then
+      nohup "$EXECUTABLE" --name "$(cat "$HOME/Library/Application Support/.easyskill-agent/.dashboard-name")" >> "$LOG" 2>&1 &
+    else
+      nohup "$EXECUTABLE" >> "$LOG" 2>&1 &
+    fi
+    AGENT_PID=$!
+    echo "$AGENT_PID" > "$AGENT_PIDFILE"
+    echo "watchdog started executable pid $AGENT_PID at $(date)" >> "$LOG"
+  elif [ -d "$BUNDLE_DIR" ]; then
+    cd "$BUNDLE_DIR"
+    if [ -f "$BUNDLE_DIR/.dashboard-name" ]; then
+      nohup node index.js --name "$(cat "$BUNDLE_DIR/.dashboard-name")" >> "$LOG" 2>&1 &
+    else
+      nohup node index.js >> "$LOG" 2>&1 &
+    fi
+    AGENT_PID=$!
+    echo "$AGENT_PID" > "$AGENT_PIDFILE"
+    echo "watchdog started legacy bundle pid $AGENT_PID at $(date)" >> "$LOG"
   else
-    nohup node index.js >> "$LOG" 2>&1 &
+    echo "no agent executable and no legacy bundle at $HOME/Library/Application Support/.easyskill-agent" >> "$LOG"
+    exit 1
   fi
-  AGENT_PID=$!
-  echo "$AGENT_PID" > "$AGENT_PIDFILE"
-  echo "watchdog started agent pid $AGENT_PID at $(date)" >> "$LOG"
 }
 
 # If the agent is already running under this watchdog, do nothing.
