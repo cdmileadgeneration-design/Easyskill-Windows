@@ -203,7 +203,8 @@ class MacAgent {
         machine_name: this.config.machineName,
         hostname: os.hostname(),
         ip: this.getLocalIP(),
-        agent_version: AGENT_VERSION
+        agent_version: AGENT_VERSION,
+        platform: process.platform
       });
     } catch (e) { /* offline is fine - heartbeat retries */ }
   }
@@ -223,7 +224,7 @@ class MacAgent {
     return new Promise((resolve, reject) => {
       let url;
       try {
-        url = new URL(this.config.serverUrl.replace(/\\/+$/, '') + endpoint);
+        url = new URL(this.config.serverUrl + endpoint);
       } catch (e) {
         return reject(new Error('invalid serverUrl: ' + this.config.serverUrl));
       }

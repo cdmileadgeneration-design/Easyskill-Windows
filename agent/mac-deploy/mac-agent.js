@@ -207,7 +207,8 @@ class MacAgent {
         machine_name: this.config.machineName,
         hostname: os.hostname(),
         ip: this.getLocalIP(),
-        agent_version: AGENT_VERSION
+        agent_version: AGENT_VERSION,
+        platform: process.platform
       });
     } catch (e) {}
   }

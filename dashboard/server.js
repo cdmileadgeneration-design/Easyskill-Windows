@@ -434,9 +434,9 @@ app.post('/api/agent/screenshot', authenticateAgent, rateLimit('agent-ss', 60000
 }));
 
 app.post('/api/agent/heartbeat', authenticateAgent, h(async (req, res) => {
-  const { machine_name, hostname, ip, agent_version } = req.body || {};
+  const { machine_name, hostname, ip, agent_version, platform } = req.body || {};
   if (!machine_name) return res.status(400).json({ error: 'machine_name required' });
-  res.json(await db.upsertHeartbeat({ machineName: machine_name, hostname, ip, agentVersion: agent_version }));
+  res.json(await db.upsertHeartbeat({ machineName: machine_name, hostname, ip, agentVersion: agent_version, platform }));
 }));
 
 // ---------------------------------------------------------------------------
@@ -454,13 +454,14 @@ app.get('/api/machines', apiLimiter, authenticate, h(async (req, res) => {
     hostname: a.hostname,
     ip: a.ip,
     agent_version: a.agent_version,
+    platform: a.platform || '',
     last_seen: a.last_seen,
     is_local: a.machine_name === localMachine
   }));
   if (!machines.some(m => m.machine_name === localMachine)) {
     machines.unshift({
       machine_name: localMachine, hostname: localMachine, ip: '127.0.0.1',
-      agent_version: CFG.app.version,
+      agent_version: CFG.app.version, platform: process.platform,
       last_seen: await db.maxApplicationStartTime(),
       is_local: true
     });

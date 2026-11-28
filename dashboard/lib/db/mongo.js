@@ -337,11 +337,14 @@ function create(cfg, shared) {
       return { success: true };
     },
 
-    async upsertHeartbeat({ machineName, hostname, ip, agentVersion }) {
+    async upsertHeartbeat({ machineName, hostname, ip, agentVersion, platform }) {
+      const set = { hostname: hostname || '', ip: ip || '', agent_version: agentVersion || '' };
+      // Agents that predate the platform field must not wipe a known value.
+      if (platform) set.platform = platform;
       await col('agent_heartbeat').updateOne(
         { machine_name: machineName },
         {
-          $set: { hostname: hostname || '', ip: ip || '', agent_version: agentVersion || '' },
+          $set: set,
           $setOnInsert: { machine_name: machineName },
           $currentDate: { last_seen: true }
         },

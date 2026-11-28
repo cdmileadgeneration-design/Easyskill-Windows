@@ -209,6 +209,7 @@ async function loadMachines() {
     machines = await api('/machines');
     fillMachineSelect();
     updateMachineStatus();
+    if (currentView === 'machines') renderMachines();
   } catch (e) {
     console.error('Failed to load machines:', e);
   }
@@ -224,6 +225,74 @@ function updateMachineStatus() {
     status.className = `machine-status ${isOnline ? 'online' : 'offline'}`;
     status.title = `${currentMachine}: last seen ${isNaN(lastSeen) ? 'never' : lastSeen.toLocaleString()}`;
   }
+}
+
+// A machine counts as live while its last heartbeat is within this window.
+// The agents send one every 60 s, so 5 minutes tolerates a missed beat plus jitter.
+const ONLINE_WINDOW_MS = 300000;
+
+function platformLabel(platform) {
+  switch (String(platform || '').toLowerCase()) {
+    case 'darwin': return 'macOS';
+    case 'win32': return 'Windows';
+    case 'linux': return 'Linux';
+    default: return '';
+  }
+}
+
+function relTime(iso) {
+  const t = new Date(iso);
+  if (isNaN(t)) return 'never';
+  const secs = Math.max(0, Math.round((Date.now() - t.getTime()) / 1000));
+  if (secs < 60) return `${secs}s ago`;
+  const mins = Math.round(secs / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+// Live fleet view: one row per machine that has ever sent a heartbeat.
+function renderMachines() {
+  const body = document.getElementById('machinesBody');
+  const summary = document.getElementById('machinesSummary');
+  if (!body || !summary) return;
+
+  const rows = machines.map(m => {
+    const seen = m.last_seen ? new Date(m.last_seen) : null;
+    const ok = seen && !isNaN(seen);
+    const status = !ok ? 'never' : (Date.now() - seen.getTime()) < ONLINE_WINDOW_MS ? 'online' : 'offline';
+    return { m, ok, status };
+  });
+
+  if (!rows.length) {
+    summary.textContent = '';
+    body.innerHTML = '<tr><td colspan="6" class="m-dim">No machine has reported a heartbeat yet.</td></tr>';
+    return;
+  }
+
+  const online = rows.filter(r => r.status === 'online').length;
+  summary.innerHTML = `<strong>${online}</strong> of ${rows.length} machine${rows.length === 1 ? '' : 's'} online · heartbeats checked every ${Math.round(REFRESH_MS / 1000)}s`;
+
+  body.innerHTML = rows.map(({ m, ok, status }) => {
+    const platform = platformLabel(m.platform);
+    return `<tr data-machine="${esc(m.machine_name)}" onclick="focusMachine(this.dataset.machine)" title="Show this machine's timeline">
+      <td><span class="m-badge ${status}">${status === 'online' ? '● Live' : status === 'offline' ? '○ Offline' : '· Never'}</span></td>
+      <td><span class="m-name">${esc(m.machine_name)}</span>${m.is_local ? ' <span class="m-dim">(this server)</span>' : ''}${m.hostname && m.hostname !== m.machine_name ? ` <span class="m-dim">${esc(m.hostname)}</span>` : ''}</td>
+      <td>${platform ? `<span class="m-badge">${platform}</span>` : '<span class="m-dim">unknown</span>'}</td>
+      <td class="m-dim">${esc(m.ip || '')}</td>
+      <td class="m-dim">${esc(m.agent_version || '')}</td>
+      <td class="m-dim" title="${ok ? esc(new Date(m.last_seen).toLocaleString()) : 'never'}">${ok ? relTime(m.last_seen) : 'never'}</td>
+    </tr>`;
+  }).join('');
+}
+
+function focusMachine(name) {
+  currentMachine = name;
+  const select = document.getElementById('machineSelect');
+  if (select) select.value = machines.some(m => m.machine_name === name) ? name : '';
+  currentMachine = select ? select.value : name;
+  switchView('timeline');
 }
 
 function lastSeenNote() {
@@ -250,23 +319,25 @@ function switchView(view) {
   currentView = view;
   document.getElementById('timelineView').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('ssView').classList.toggle('active', view === 'screenshots');
+  document.getElementById('machinesView').classList.toggle('active', view === 'machines');
   document.getElementById('detailPanel').style.display = view === 'timeline' ? 'block' : 'none';
   document.getElementById('appLegend').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('summaryCards').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('tlHint').style.display = view === 'timeline' ? 'block' : 'none';
 
-  const tabTl = document.getElementById('tabTimeline');
-  const tabSs = document.getElementById('tabScreenshots');
-  if (view === 'timeline') {
-    tabTl.style.background = '#4a90d9'; tabTl.style.borderColor = '#4a90d9'; tabTl.style.color = '#fff';
-    tabSs.style.background = '#333'; tabSs.style.borderColor = '#444'; tabSs.style.color = '#ccc';
-  } else {
-    tabSs.style.background = '#4a90d9'; tabSs.style.borderColor = '#4a90d9'; tabSs.style.color = '#fff';
-    tabTl.style.background = '#333'; tabTl.style.borderColor = '#444'; tabTl.style.color = '#ccc';
-  }
+  const tabs = { timeline: 'tabTimeline', screenshots: 'tabScreenshots', machines: 'tabMachines' };
+  Object.entries(tabs).forEach(([name, id]) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const active = name === view;
+    el.style.background = active ? '#4a90d9' : '#333';
+    el.style.borderColor = active ? '#4a90d9' : '#444';
+    el.style.color = active ? '#fff' : '#ccc';
+  });
 
   if (view === 'timeline') loadTimeline();
   if (view === 'screenshots') loadScreenshots();
+  if (view === 'machines') { renderMachines(); loadMachines(); }
 }
 
 function switchDetailTab(tab, el) {
@@ -353,7 +424,7 @@ async function loadTimeline(opts = {}) {
 function refreshNow() {
   loadMachines();
   if (currentView === 'timeline') loadTimeline({ silent: true });
-  else loadScreenshots();
+  else if (currentView === 'screenshots') loadScreenshots();
 }
 
 // ---------------------------------------------------------------------------
@@ -887,7 +958,7 @@ function startAutoRefresh() {
     try { await loadMachines(); } catch (e) { /* ignore */ }
     try {
       if (currentView === 'timeline') await loadTimeline({ silent: true });
-      else await loadScreenshots();
+      else if (currentView === 'screenshots') await loadScreenshots();
     } catch (e) { /* ignore */ }
   }, REFRESH_MS);
 

@@ -136,7 +136,7 @@ function create(cfg, shared) {
         install_date DATETIME, last_checked DATETIME, machine_name TEXT);
       CREATE TABLE IF NOT EXISTS agent_heartbeat (
         id INTEGER PRIMARY KEY AUTOINCREMENT, machine_name TEXT, hostname TEXT,
-        ip TEXT, agent_version TEXT, last_seen DATETIME);
+        ip TEXT, agent_version TEXT, platform TEXT, last_seen DATETIME);
       CREATE TABLE IF NOT EXISTS ingest_batches (
         batch_id TEXT PRIMARY KEY, machine_name TEXT, event_count INTEGER, received_at DATETIME);
     `);
@@ -170,6 +170,7 @@ function create(cfg, shared) {
     }
     ensureColumn('screenshots', 'key_id', 'TEXT');
     ensureColumn('screenshots', 'storage_json', 'TEXT');
+    ensureColumn('agent_heartbeat', 'platform', 'TEXT');
   }
 
   // --- query helpers -------------------------------------------------------
@@ -502,17 +503,19 @@ function create(cfg, shared) {
       return { success: true };
     },
 
-    async upsertHeartbeat({ machineName, hostname, ip, agentVersion }) {
+    async upsertHeartbeat({ machineName, hostname, ip, agentVersion, platform }) {
       const existing = queryOne(`SELECT id FROM agent_heartbeat WHERE machine_name = ?`, [machineName]);
       // Explicit UTC ISO string instead of CURRENT_TIMESTAMP, so the value
       // carries its zone and the dashboard can compute "online" correctly.
       const seenAt = new Date().toISOString();
       if (existing) {
-        run(`UPDATE agent_heartbeat SET hostname=?, ip=?, agent_version=?, last_seen=? WHERE machine_name=?`,
-          [hostname || '', ip || '', agentVersion || '', seenAt, machineName]);
+        // Older agents do not send a platform, so keep the last known value
+        // instead of blanking the column on every heartbeat.
+        run(`UPDATE agent_heartbeat SET hostname=?, ip=?, agent_version=?, platform=COALESCE(NULLIF(?, ''), platform), last_seen=? WHERE machine_name=?`,
+          [hostname || '', ip || '', agentVersion || '', platform || '', seenAt, machineName]);
       } else {
-        run(`INSERT INTO agent_heartbeat (machine_name, hostname, ip, agent_version, last_seen) VALUES (?,?,?,?,?)`,
-          [machineName, hostname || '', ip || '', agentVersion || '', seenAt]);
+        run(`INSERT INTO agent_heartbeat (machine_name, hostname, ip, agent_version, platform, last_seen) VALUES (?,?,?,?,?,?)`,
+          [machineName, hostname || '', ip || '', agentVersion || '', platform || '', seenAt]);
       }
       persist();
       return { success: true, status: 'ok' };
@@ -520,7 +523,7 @@ function create(cfg, shared) {
 
     async listHeartbeats() {
       try {
-        return queryAll(`SELECT machine_name, hostname, ip, agent_version, last_seen FROM agent_heartbeat ORDER BY last_seen DESC`)
+        return queryAll(`SELECT machine_name, hostname, ip, agent_version, platform, last_seen FROM agent_heartbeat ORDER BY last_seen DESC`)
           // rows written before this fix still hold the zone-less format
           .map((row) => ({ ...row, last_seen: toIsoUtc(row.last_seen) }));
       } catch (e) {
