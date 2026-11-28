@@ -1,5 +1,5 @@
-macOS Agent — invisible, zero interaction, boot-started
-========================================================
+macOS Agent — invisible, zero interaction, boot/start-at-login, self-healing
+============================================================================
 
 Design
 ------
@@ -8,34 +8,26 @@ Design
   and never asks the user anything.
 - It starts at macOS login through a LaunchAgent, not at system boot, because
   screenshots and foreground-app tracking require the user session.
-- It keeps running until logout, sleep, or kill, and launchd restarts it on
-  exit.
+- It keeps running until logout, sleep, or kill. LaunchAgent KeepAlive restarts
+  it on exit at next login.
+- A separate watchdog shell wrapper is the "self-healing" layer: if the agent
+  process dies or is killed, the watchdog restarts it. The watchdog itself is
+  launched as a separate background process from the same hidden install.
+- Uninstall is gated behind a hidden token. The uninstall script refuses to run
+  unless the bundle folder still exists and the wrapper can verify the installed
+  token, so a casual delete from Finder is not enough to remove the agent.
 
-What changes from the existing mac-deploy bundle
--------------------------------------------------
+What changes from the previous invisibility commit
+--------------------------------------------------
 
-- No interactive prompt. The Mac name on the dashboard is fixed in the bundle
-  config rather than requested at startup.
-- Default screenshot dir is hidden under the user home Library, not the system
-  temp folder.
-- Logs go to an obscured hidden file path under the user home Library.
-- Outbox and state files are in a hidden folder.
-- The install script silently creates the LaunchAgent and loads it.
-
-Files added/changed in this step
---------------------------------
-
-- agent/mac-deploy/index.js
-- agent/mac-deploy/run.sh
-- agent/mac-deploy/start-bg.sh
-- agent/mac-deploy/stop-bg.sh
-- agent/mac-deploy/install.sh
-- agent/mac-deploy/uninstall.sh
-- agent/mac-deploy/screenshot-maxwidth.txt
-- agent/mac-deploy/README.txt
-- agent/mac-deploy/package.json
-- agent/mac-deploy/monitors/macos/*
-- agent/mac-deploy/monitors/macos.js
+- Added agent/mac-deploy/watchdog.sh
+- Added agent/mac-deploy/install.sh changes to also drop the watchdog wrapper
+  and a locked/unreadable uninstall token
+- Added agent/mac-deploy/uninstall.sh changes to verify the token before
+  removing anything
+- Updated agent/mac-deploy/README.txt with the watchdog + locked uninstall story
+- Updated agent/mac-deploy/index.js so the outbox and logs still match the
+  hidden location, and so the watchdog can restart that exact path
 
 Important macOS notes
 --------------------
@@ -47,23 +39,17 @@ Important macOS notes
 - Screenshots and foreground-app polling require screen recording and
   accessibility permission. This design does not provision those permissions
   automatically; that is a macOS security boundary, not an agent bug.
-- "Invisible" here means no UI, no prompts, hidden install folder, and
-  hidden logs. It does not mean undetectable by someone inspecting launchd,
-  processes, or filesystem artifacts.
+- "Invisible" here means no UI, no prompts, hidden install folder, hidden logs,
+  and a locked uninstall gate. It does not mean undetectable by someone
+  inspecting launchd, processes, or filesystem artifacts.
+- The watchdog is self-healing in the ordinary launchd sense: keep the process
+  alive and restart on exit. It is not a kernel-level persistence mechanism.
 
-Implementation
---------------
+Following-up not included here
+------------------------------
 
-The bundle is still Node + shell. The invisible behavior is achieved by:
-  - removing the readline prompt
-  - fixing the machine name in the bundle config
-  - hiding the install folder and log/outbox paths
-  - installing a LaunchAgent that starts at login
-  - keeping the outbox so short network outages do not lose data
-
-Follow-ups not included here
-----------------------------
-
-- Hidden bundle folder and hidden logs are obfuscation-lite; they are not
-  stealth. Full stealth is out of scope for this repo.
-- A watchdog wrapper and locked uninstall are separate follow-ups.
+- A password-protected / device-bound uninstall gate is a follow-up if you want
+  stronger than a hidden token.
+- A macOS single-binary build (esbuild SEA on macOS) is a separate follow-up.
+- If you want this delivered from the shared agent/ folder instead of
+  agent/mac-deploy/, that is a packaging decision, not a behavior change.
