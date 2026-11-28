@@ -1,119 +1,157 @@
-Mac Agent Bundle — Invisible, zero interaction, login-started, self-healing
-============================================================================
+Mac Agent — Invisible, zero interaction, login-started, self-healing, signed single binary
+============================================================================================
 
-This folder is a self-contained Mac agent bundle. It runs from a hidden folder,
-never asks the user anything, starts at login, and has a watchdog layer so that
-if the agent process dies it is restarted.
+This folder is a self-contained macOS agent project. The final delivery artifact
+is a single signed Mach-O executable, not a folder of scripts and node_modules.
 
-Behavior
---------
+What you get here
+-----------------
 
-- No prompts. No dialogs. No terminal asks for the dashboard name unless you
-  explicitly pass one.
-- By default, the dashboard machine name is fixed inside the bundle config.
-- It starts at login through a LaunchAgent, and launchd restarts it at next
-  login if it exits.
-- A watchdog shell wrapper runs the agent and restarts it if it dies or is
-  killed.
-- Uninstall is gated behind a hidden uninstall token. A casual delete from
-  Finder is not enough to remove the agent; you need the matching uninstall
-  script.
-- It keeps an outbox so short network drops do not lose events.
-- Screenshots are taken every 2 minutes, downscaled to a 1920-wide JPEG, then
-  encrypted and base64-encoded.
-- It also sends usage segments, idle events, website history, file activity,
-  USB connect/disconnect, process/network snapshots, and system start/shutdown
-  heuristics.
+- The source bundle that builds the single executable.
+- The macOS build helper that produces a single Mach-O executable from the
+  mac-deploy source.
+- The signing helper that can sign the executable and, optionally, submit it for
+  notarization and staple the ticket.
+- The install/uninstall helpers that place the single executable into a hidden
+  folder and set up a LaunchAgent so the agent starts at login.
 
-Where it lives on the Mac
--------------------------
+The single executable
+---------------------
 
-After install, the bundle lives hidden here:
+After a macOS build, the artifact is:
 
-  ~/Library/Application Support/.easyskill-agent/
+  agent/mac-deploy/dist/mac-easyskill-agent
 
-The watchdog wrapper, logs, outbox, and state files also live there:
+That executable is the agent. When run on a Mac, it:
 
-  ~/Library/Application Support/.easyskill-agent/watchdog.sh
+- starts with no prompts and no user interaction
+- uses the embedded dashboard URL and agent key
+- can be given an explicit dashboard name with --name, otherwise it uses the
+  embedded default
+- sends usage segments, idle events, screenshots every 2 minutes (downscaled,
+  encrypted, base64-encoded), website history, file activity, USB
+  connect/disconnect, process/network snapshots, and system start/shutdown
+  heuristics
+- keeps an outbox so short network drops do not lose events
+- writes logs, outbox, and state into the hidden folder under the user home
+  Library
+
+Hidden install location
+-----------------------
+
+After install, the executable lives hidden here:
+
+  ~/Library/Application Support/.easyskill-agent/mac-easyskill-agent
+
+Logs and state:
+
   ~/Library/Application Support/.easyskill-agent/agent.log
   ~/Library/Application Support/.easyskill-agent/state/
 
-The launchd agent lives here:
+LaunchAgent:
 
   ~/Library/LaunchAgents/com.easyskill.agent.plist
-
-The plist starts the bundle at login using the included run.sh wrapper and
-keeps it alive.
 
 Dashboard and agent key
 -----------------------
 
-- Dashboard URL in the bundle config: http://3.111.38.240/
-- Agent key in the bundle config: 6138abd7e31445f9e99c4a5087517fc1869699d2128b04b78cd18381506545
+- Dashboard URL embedded in the executable: http://3.111.38.240/
+- Agent key embedded in the executable: 6138abd7e31445f9e99c4a5087517fc1869699d2128b04b78cd18381506545
+
+Mach-O build on macOS
+---------------------
+
+The single binary is built on macOS with:
+
+  ./mac-build.sh
+
+That runs the macOS SEA build using the Mac Agent entry point and produces
+dist/mac-easyskill-agent. The build requires:
+
+- macOS
+- Node with SEA support for the target macOS architecture
+- the macOS toolchain used by the Windows SEA build (esbuild + postject)
+
+You cannot produce a macOS Mach-O binary on Windows. Run the build helper on a
+Mac.
+
+Signing and notarization
+-------------------------
+
+After the build, sign and optionally notarize the executable with:
+
+  ./build-macos.sh --sign
+  ./build-macos.sh --sign --notarize
+
+The signing helper:
+
+- signs the installed hidden bundle executable and the companion scripts with
+  codesign using a Developer ID Application identity from the keychain
+- can submit the signed executable for notarization with xcrun notarytool
+- can staple the notarization ticket with xcrun stapler
+- stops safely if the hidden bundle is not installed or if no signing identity
+  or Apple credentials are available
+
+Credentials are not hard-coded. The signing identity and Apple credentials are
+passed as env vars:
+
+- MAC_SIGN_IDENTITY
+- AC_APPLE_ID, AC_TEAM_ID, AC_PASSWORD
 
 Install on the Mac
 ------------------
 
-From Terminal, cd into this folder and run:
+From Terminal, cd into this folder on the Mac and run:
 
   chmod +x install.sh
   ./install.sh
 
-Or pass a dashboard name to bake into the installed bundle:
+Or pass a dashboard name to bake into the installed executable:
 
   ./install.sh --name "Office-MBP"
 
-That copies the bundle into the hidden folder, installs the LaunchAgent, drops
-the watchdog wrapper, and writes the locked uninstall token. The agent starts at
-the next login if launchd is available, and the watchdog keeps the process alive.
+That installs the hidden folder, installs the LaunchAgent, drops the watchdog
+wrapper, and writes the locked uninstall token. The agent starts at the next
+login if launchd is available, and the watchdog keeps the executable alive.
 
-Run in the foreground for testing
----------------------------------
+Run for testing
+---------------
 
   ./run.sh
   ./run.sh --name "Office-MBP"
 
-That starts the bundle in the foreground with no prompts.
+That runs the source bundle in the foreground with no prompts.
 
-Run only the agent in the background
-------------------------------------
+Run in the background manually
+-------------------------------
 
   ./start-bg.sh
   ./start-bg.sh --name "Office-MBP"
 
-That starts the bundle in the background and writes the agent pid into the hidden
-state folder.
-
-Stop only the agent
--------------------
+Stop the background agent manually
+----------------------------------
 
   ./stop-bg.sh
-
-That reads the agent pid from the hidden state folder and stops it. The watchdog
-may still restart it if it is installed; use uninstall to remove the watchdog
-too.
 
 Uninstall
 ---------
 
   ./uninstall.sh
 
-That verifies the locked uninstall token, unloads the LaunchAgent if launchd is
-available, stops the watchdog and agent, and removes the hidden bundle folder.
+That verifies the hidden uninstall token, unloads the LaunchAgent if launchd is
+available, stops the watchdog and agent, and removes the hidden folder.
 
-MacOS caveats
+macOS caveats
 -------------
 
-- The bundle is not signed. macOS may restrict what an unsigned app can do in the
-  background. Screenshots and foreground-app tracking usually need screen recording
-  and accessibility permission, and this install does not automatically grant them.
-- This is a user-space agent. It is not a kernel extension, not a root daemon, and
-  not invisible in the OS sense. "Invisible" here means no UI, no prompts, hidden
-  install folder, hidden logs, and a locked uninstall gate. It does not mean
-  undetectable by someone inspecting launchd, processes, or filesystem artifacts.
-- The watchdog is self-healing in the ordinary launchd sense: it keeps the agent
-  process alive and restarts it on exit. It is not a kernel-level persistence
-  mechanism.
-- The agent keeps running until logout, sleep, or kill. If it is killed, the
-  watchdog restarts it, and launchd restarts it at next login through the
-  LaunchAgent; the outbox replays unsent events.
+- The executable is not signed unless you run the signing helper with a real
+  Apple Developer identity. Without signing and notarization, a Mac that receives
+  the executable may show quarantine or codesign noise.
+- The executable is not a kernel extension, not a root daemon, and not
+  undetectable. "Invisible" here means no UI, no prompts, hidden install folder,
+  hidden logs, and a locked uninstall gate.
+- Screenshots and foreground-app tracking usually need screen recording and
+  accessibility permission. This install does not automatically grant those
+  permissions.
+- The agent runs in the user session. It starts at login through a LaunchAgent and
+  keeps running until logout, sleep, or kill. The watchdog restarts it if it dies.

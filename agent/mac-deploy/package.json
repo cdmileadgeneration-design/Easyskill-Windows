@@ -1,14 +1,17 @@
 {
   "name": "easyskill-mac-agent",
   "version": "2.2.1",
-  "description": "Invisible macOS agent bundle that runs at login and sends usage, screenshots, and system events to the Easyskill dashboard",
+  "description": "Invisible macOS agent delivered as a single signed binary that runs at login and sends usage, screenshots, and system events to the Easyskill dashboard",
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
     "start-bg": "./start-bg.sh",
     "stop-bg": "./stop-bg.sh",
     "install": "./install.sh",
-    "uninstall": "./uninstall.sh"
+    "uninstall": "./uninstall.sh",
+    "mac-build": "./mac-build.sh",
+    "mac-sign": "./build-macos.sh --sign",
+    "mac-sign-notarize": "./build-macos.sh --sign --notarize"
   },
   "engines": {
     "node": ">=14"

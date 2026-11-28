@@ -9,7 +9,7 @@
 #   1. verifies the hidden uninstall token
 #   2. unloads the LaunchAgent if present
 #   3. stops the watchdog and agent if they are running
-#   4. removes the hidden bundle folder, watchdog, and LaunchAgent plist
+#   4. removes the hidden executable, watchdog, and LaunchAgent plist
 #
 # It does not prompt the user. It does not require sudo.
 #
@@ -18,7 +18,7 @@
 set -e
 
 TARGET_BASE="$HOME/Library/Application Support/.easyskill-agent"
-TARGET_BUNDLE="$TARGET_BASE/agent"
+TARGET_EXECUTABLE="$TARGET_BASE/mac-easyskill-agent"
 STATE_DIR="$TARGET_BASE/state"
 PLIST_DIR="$HOME/Library/LaunchAgents"
 PLIST_NAME="com.easyskill.agent.plist"
@@ -56,9 +56,9 @@ if [ -f "$STATE_DIR/agent.pid" ]; then
   rm -f "$STATE_DIR/agent.pid"
 fi
 
-if [ -d "$TARGET_BUNDLE" ]; then
-  rm -rf "$TARGET_BUNDLE"
-  echo "removed agent bundle: $TARGET_BUNDLE"
+if [ -f "$TARGET_EXECUTABLE" ]; then
+  rm -f "$TARGET_EXECUTABLE"
+  echo "removed executable: $TARGET_EXECUTABLE"
 fi
 
 if [ -f "$WATCHDOG" ]; then
@@ -71,7 +71,6 @@ if [ -f "$PLIST_PATH" ]; then
   echo "removed launchd plist: $PLIST_PATH"
 fi
 
-# Remove the hidden uninstall token itself.
 if [ -f "$UNSTOKEN" ]; then
   rm -f "$UNSTOKEN"
   echo "removed hidden uninstall token"
