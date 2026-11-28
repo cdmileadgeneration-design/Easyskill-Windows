@@ -175,7 +175,7 @@ class MonitoringAgent extends EventEmitter {
     return new Promise((resolve, reject) => {
       let url;
       try {
-        url = new URL(this.config.serverUrl + endpoint);
+        url = new URL(this.config.serverUrl.replace(/\/+$/, '') + endpoint);
       } catch (e) {
         return reject(new Error('invalid serverUrl: ' + this.config.serverUrl));
       }
