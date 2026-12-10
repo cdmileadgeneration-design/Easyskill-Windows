@@ -1111,11 +1111,13 @@ function initTimelineInteraction() {
 // ---------------------------------------------------------------------------
 // Screenshots
 // ---------------------------------------------------------------------------
-// Screenshot data URLs, kept between the 20s gallery refreshes. Re-downloading
-// 200 full-size images on every refresh made the gallery slow and unreliable;
-// only captures we have not fetched yet are requested now.
-const ssCache = new Map();
-const SS_CACHE_MAX = 400;
+// Thumbnails point straight at the image endpoint with loading="lazy", so the
+// browser fetches only the cards on screen (and reuses them from its cache).
+// The old code downloaded 200 full screenshots as base64 on every refresh,
+// which tied up the server and made this page feel stuck.
+function thumbUrl(id) {
+  return `${API}/screenshots/image/${encodeURIComponent(id)}?token=${encodeURIComponent(token)}`;
+}
 
 async function loadScreenshots() {
   const grid = document.getElementById('ssGrid');
@@ -1130,28 +1132,9 @@ async function loadScreenshots() {
     return;
   }
   if (!list.length) { grid.innerHTML = '<div class="ss-empty">No screenshots yet. Click the Screenshot button to capture one.</div>'; return; }
-  grid.innerHTML = list.map(s => {
-    const cached = ssCache.get(String(s.id));
-    const body = cached
-      ? `<img src="${cached}" style="width:100%;height:200px;object-fit:cover;">`
-      : 'Loading...';
-    return `<div class="ss-card" onclick="viewScreenshot('${esc(s.id)}')"><div id="ssimg-${esc(s.id)}" style="height:200px;background:#333;display:flex;align-items:center;justify-content:center;color:#666;">${body}</div><div class="ss-info"><div class="ss-time">${new Date(s.timestamp).toLocaleString()}</div><div class="ss-reason">${esc(s.reason)}</div><div class="ss-machine">${esc(s.machine_name || 'Local')}</div></div></div>`;
-  }).join('');
-  list.filter(s => !ssCache.has(String(s.id))).forEach(s => loadSSImage(s.id));
-}
-
-async function loadSSImage(id) {
-  try {
-    const r = await fetch(`${API}/screenshots/base64/${esc(id)}?token=${encodeURIComponent(token)}`);
-    const d = await r.json();
-    if (d.image) {
-      const url = `data:${esc(d.mime || 'image/jpeg')};base64,${d.image}`;
-      ssCache.set(String(id), url);
-      while (ssCache.size > SS_CACHE_MAX) ssCache.delete(ssCache.keys().next().value);
-      const el = document.getElementById(`ssimg-${esc(id)}`);
-      if (el) el.innerHTML = `<img src="${url}" style="width:100%;height:200px;object-fit:cover;">`;
-    }
-  } catch (e) { /* keep the placeholder */ }
+  grid.innerHTML = list.map(s =>
+    `<div class="ss-card" onclick="viewScreenshot('${esc(s.id)}')"><div style="height:200px;background:#333;"><img loading="lazy" src="${thumbUrl(s.id)}" alt="" style="width:100%;height:200px;object-fit:cover;display:block;"></div><div class="ss-info"><div class="ss-time">${new Date(s.timestamp).toLocaleString()}</div><div class="ss-reason">${esc(s.reason)}</div><div class="ss-machine">${esc(s.machine_name || 'Local')}</div></div></div>`
+  ).join('');
 }
 
 function viewScreenshot(id) {

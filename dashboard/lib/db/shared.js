@@ -24,15 +24,28 @@ function machineClauseSql(machineName, column = 'user_name') {
   return { sql: ` AND (machine_name = ? COLLATE NOCASE OR ${column} LIKE ?)`, params: [machineName, `${machineName}\\%`] };
 }
 
-function machineMatchMongo(machineName, column = 'user_name') {
+// MongoDB cannot use an index for a case-insensitive regex, so matching one
+// machine used to scan every document in the collection. That is what made
+// per-machine loads slow and eventually time out behind a proxy once the
+// collections grew. The common spellings of a hostname are matched with $in
+// instead, which the { machine_name, <time> } indexes serve directly.
+// Rows written before machine_name existed only carry "HOST\\user" in
+// user_name, so the regex survives behind `legacy` and is used only when the
+// fast query returns nothing.
+function machineVariants(machineName) {
+  const name = String(machineName);
+  return [...new Set([name, name.toUpperCase(), name.toLowerCase()])];
+}
+
+function machineMatchMongo(machineName, column = 'user_name', { legacy = false } = {}) {
   if (!machineName) return null;
-  const exact = { $regex: `^${escapeRegex(machineName)}$`, $options: 'i' };
-  if (column === 'machine_name') return { machine_name: exact };
+  const any = { $in: machineVariants(machineName) };
+  if (column === 'machine_name' || !legacy) return { machine_name: any };
   return {
     $or: [
-      { machine_name: exact },
+      { machine_name: any },
       { [column]: { $regex: `^${escapeRegex(machineName)}\\\\`, $options: 'i' } },
-      { hostname: exact }
+      { hostname: any }
     ]
   };
 }
@@ -95,6 +108,7 @@ module.exports = {
   escapeRegex,
   machineClauseSql,
   machineMatchMongo,
+  machineVariants,
   dateClauseSql,
   dateMatchMongo,
   dayRange,

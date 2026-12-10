@@ -129,7 +129,21 @@ function rateLimit(name, windowMs, max, keyFn) {
 }
 const ipOf = (req) => req.ip || req.socket?.remoteAddress || 'unknown';
 
+// Anything slower than this is worth a log line: it is how you find the endpoint
+// that a proxy in front of the dashboard eventually times out on (502/504).
+const SLOW_REQUEST_MS = Number(process.env.SLOW_REQUEST_MS) || 2000;
+
 app.disable('x-powered-by');
+app.use((req, res, next) => {
+  const started = Date.now();
+  res.on('finish', () => {
+    const ms = Date.now() - started;
+    if (ms >= SLOW_REQUEST_MS) {
+      console.warn(`[Slow] ${req.method} ${req.path} ${ms}ms ${res.statusCode}`);
+    }
+  });
+  next();
+});
 app.use((req, res, next) => {
   res.set({
     'X-Content-Type-Options': 'nosniff',
@@ -377,7 +391,13 @@ async function screenshotResponse(req, res, asImage) {
   // actually PNGs. Serve the real type so thumbnails render in every browser.
   const mime = imageMimeType(image);
   if (asImage) {
-    res.writeHead(200, { 'Content-Type': mime, 'Content-Length': image.length });
+    // A captured screenshot never changes, so let the browser reuse it while
+    // the timeline and gallery are panned instead of re-downloading it.
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': image.length,
+      'Cache-Control': 'private, max-age=3600'
+    });
     res.end(image);
   } else {
     res.json({ image: image.toString('base64'), mime });

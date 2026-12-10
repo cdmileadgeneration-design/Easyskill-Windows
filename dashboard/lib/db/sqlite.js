@@ -161,6 +161,20 @@ function create(cfg, shared) {
       CREATE INDEX IF NOT EXISTS idx_agent_heartbeat_machine ON agent_heartbeat(machine_name);
       CREATE INDEX IF NOT EXISTS idx_ingest_batches_received ON ingest_batches(received_at);
     `);
+
+    // Machine filtering compares with COLLATE NOCASE (Windows hostnames are
+    // case-insensitive), and SQLite can only use an index for that comparison
+    // if the index itself is declared NOCASE. Without these compound indexes a
+    // single-machine request scanned the whole table and then sorted it, which
+    // is what made the timeline crawl and time out behind a proxy.
+    db.run(`
+      CREATE INDEX IF NOT EXISTS idx_application_usage_machine_start ON application_usage(machine_name COLLATE NOCASE, start_time);
+      CREATE INDEX IF NOT EXISTS idx_website_visits_machine_time ON website_visits(machine_name COLLATE NOCASE, visit_time);
+      CREATE INDEX IF NOT EXISTS idx_file_activities_machine_time ON file_activities(machine_name COLLATE NOCASE, timestamp);
+      CREATE INDEX IF NOT EXISTS idx_system_events_machine_time ON system_events(machine_name COLLATE NOCASE, timestamp);
+      CREATE INDEX IF NOT EXISTS idx_usb_devices_machine_time ON usb_devices(machine_name COLLATE NOCASE, timestamp);
+      CREATE INDEX IF NOT EXISTS idx_screenshots_machine_time ON screenshots(machine_name COLLATE NOCASE, timestamp);
+    `);
     columnCache.clear();
   }
 

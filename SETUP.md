@@ -436,6 +436,42 @@ The project is already written for it:
 | Cold start slow (30–60 s) | Render free tier sleeps → use a paid instance or a keep-alive ping |
 | `node-windows` install error | obsolete - `agent/package.json` no longer uses `node-windows`; use `deploy.ps1` |
 
+### 9.1 Slow dashboard, or 502/504 from a proxy in front of it
+
+The dashboard logs every request that takes longer than 2 s:
+
+```
+[Slow] GET /api/stats/applications/raw 8421ms 200
+```
+
+That line names the endpoint to fix. The usual causes, in order:
+
+1. **Missing indexes.** Indexes are created on boot (`ensureIndexes` for MongoDB,
+the `CREATE INDEX` block for SQLite), so a datastore restored from a dump or a
+fresh Atlas cluster without the dashboard ever booting will not have them.
+   - MongoDB: `db.application_usage.getIndexes()` must list
+     `machine_name_1_start_time_1`. Queries are only fast with it.
+   - SQLite: the index must be declared `COLLATE NOCASE` - a plain
+     `(machine_name)` index cannot serve the case-insensitive comparison.
+2. **Proxy timeout too low.** A single machine's day is a few thousand rows; a
+   cold Atlas connection plus a large day can exceed the default 60 s:
+   ```nginx
+   proxy_connect_timeout 10s;
+   proxy_send_timeout   180s;
+   proxy_read_timeout   180s;
+   ```
+   On an ALB, raise the target group's idle timeout to 120 s as well.
+3. **Instance too small.** `node server.js` plus Atlas plus screenshot
+   decryption needs ~500 MB; on a 512 MB (t3.nano/micro) instance the kernel
+   kills Node and the proxy reports 502. Check `dmesg | grep -i oom` and
+   `pm2 logs` for a restart loop; 2 GB is the practical minimum.
+4. **SQLite on a server.** The sql.js backend keeps the whole database in RAM
+   and rewrites the file on writes; past a few hundred MB that alone stalls
+   requests. Use `DB_PROVIDER=mongodb` on any shared/multi-PC deployment.
+5. **Screenshots page.** Thumbnails are fetched lazily per card; if the gallery
+   is still slow, check the storage provider's latency (`S3_REGION` close to
+   the bucket) - every thumbnail is one object read.
+
 ---
 
 ## 10. Everyday commands

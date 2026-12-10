@@ -26,10 +26,20 @@ function create(cfg, shared) {
       and.push(shared.dateMatchMongo(filter.dateField, filter.startDate, filter.endDate));
     }
     if (filter.user) and.push({ user_name: new RegExp(shared.escapeRegex(filter.user), 'i') });
-    const machine = shared.machineMatchMongo(filter.machineName, filter.machineColumn);
+    const machine = shared.machineMatchMongo(filter.machineName, filter.machineColumn, { legacy: filter.legacyMachine });
     if (machine) and.push(machine);
     for (const clause of filter.where || []) and.push({ [clause.field]: clause.value });
     return and.length ? { $and: and } : {};
+  }
+
+  // Per-machine reads run the index-friendly query first. Only when it finds
+  // nothing do they retry with the legacy user_name/hostname match, so old rows
+  // stay visible without making every request a full collection scan.
+  async function withMachineFallback(machineName, run) {
+    const fast = await run(false);
+    if (!machineName) return fast;
+    if (Array.isArray(fast) ? fast.length : fast) return fast;
+    return run(true);
   }
 
   function dayMatch(field, date, machineName, machineColumn) {
@@ -105,28 +115,29 @@ function create(cfg, shared) {
     },
 
     async listApplications({ startDate, endDate, user, machineName, raw } = {}) {
-      const match = matchFilter({ dateField: 'start_time', startDate, endDate, user, machineName });
+      const match = (legacy) => matchFilter({ dateField: 'start_time', startDate, endDate, user, machineName, legacyMachine: legacy });
       if (raw) {
-        const docs = await col('application_usage').find(match).sort({ start_time: 1 }).limit(20000).toArray();
+        const docs = await withMachineFallback(machineName, (legacy) =>
+          col('application_usage').find(match(legacy)).sort({ start_time: 1 }).limit(20000).toArray());
         return docs.map(mapDoc);
       }
-      const rows = await col('application_usage').aggregate([
-        { $match: match },
+      return withMachineFallback(machineName, (legacy) => col('application_usage').aggregate([
+        { $match: match(legacy) },
         { $group: { _id: '$process_name', total_duration: { $sum: { $ifNull: ['$duration', 0] } }, usage_count: { $sum: 1 } } },
         { $sort: { total_duration: -1 } },
         { $project: { _id: 0, process_name: '$_id', total_duration: 1, usage_count: 1 } }
-      ]).toArray();
-      return rows;
+      ]).toArray());
     },
 
     async listWebsites({ startDate, endDate, user, machineName, raw } = {}) {
-      const match = matchFilter({ dateField: 'visit_time', startDate, endDate, user, machineName });
+      const match = (legacy) => matchFilter({ dateField: 'visit_time', startDate, endDate, user, machineName, legacyMachine: legacy });
       if (raw) {
-        const docs = await col('website_visits').find(match).sort({ visit_time: 1 }).limit(20000).toArray();
+        const docs = await withMachineFallback(machineName, (legacy) =>
+          col('website_visits').find(match(legacy)).sort({ visit_time: 1 }).limit(20000).toArray());
         return docs.map(mapDoc);
       }
-      return col('website_visits').aggregate([
-        { $match: match },
+      return withMachineFallback(machineName, (legacy) => col('website_visits').aggregate([
+        { $match: match(legacy) },
         {
           $group: {
             _id: '$url',
@@ -139,38 +150,39 @@ function create(cfg, shared) {
         { $sort: { visit_count: -1 } },
         { $limit: 2000 },
         { $project: { _id: 0, url: '$_id', title: 1, browser: 1, visit_count: 1, total_duration: 1 } }
-      ]).toArray();
+      ]).toArray());
     },
 
     async listFiles({ startDate, endDate, user, activityType, machineName } = {}) {
-      const match = matchFilter({
-        dateField: 'timestamp', startDate, endDate, user, machineName,
+      const match = (legacy) => matchFilter({
+        dateField: 'timestamp', startDate, endDate, user, machineName, legacyMachine: legacy,
         where: activityType ? [{ field: 'activity_type', value: activityType }] : []
       });
-      const docs = await col('file_activities').find(match).sort({ timestamp: -1 }).limit(20000).toArray();
+      const docs = await withMachineFallback(machineName, (legacy) =>
+        col('file_activities').find(match(legacy)).sort({ timestamp: -1 }).limit(20000).toArray());
       return docs.map(mapDoc);
     },
 
     async listEvents({ startDate, endDate, eventType, machineName, raw } = {}) {
-      const match = matchFilter({
-        dateField: 'timestamp', startDate, endDate, machineName,
+      const match = (legacy) => matchFilter({
+        dateField: 'timestamp', startDate, endDate, machineName, legacyMachine: legacy,
         where: eventType ? [{ field: 'event_type', value: eventType }] : []
       });
-      const cursor = col('system_events').find(match);
-      if (raw) {
-        const docs = await cursor.sort({ timestamp: 1 }).limit(20000).toArray();
-        return docs.map(mapDoc);
-      }
-      const docs = await cursor.sort({ timestamp: -1 }).limit(1000).toArray();
+      const docs = await withMachineFallback(machineName, (legacy) =>
+        col('system_events').find(match(legacy))
+          .sort({ timestamp: raw ? 1 : -1 })
+          .limit(raw ? 20000 : 1000)
+          .toArray());
       return docs.map(mapDoc);
     },
 
     async listUsb({ startDate, endDate, machineName, raw } = {}) {
-      const match = matchFilter({ dateField: 'timestamp', startDate, endDate, machineName });
-      const cursor = col('usb_devices').find(match);
-      const docs = raw
-        ? await cursor.sort({ timestamp: 1 }).limit(20000).toArray()
-        : await cursor.sort({ timestamp: -1 }).limit(1000).toArray();
+      const match = (legacy) => matchFilter({ dateField: 'timestamp', startDate, endDate, machineName, legacyMachine: legacy });
+      const docs = await withMachineFallback(machineName, (legacy) =>
+        col('usb_devices').find(match(legacy))
+          .sort({ timestamp: raw ? 1 : -1 })
+          .limit(raw ? 20000 : 1000)
+          .toArray());
       return docs.map(mapDoc);
     },
 
@@ -242,14 +254,14 @@ function create(cfg, shared) {
     },
 
     async listScreenshots({ startDate, endDate, reason, machineName, limit = 100 } = {}) {
-      const match = matchFilter({
-        dateField: 'timestamp', startDate, endDate, machineName, machineColumn: 'machine_name',
+      const match = (legacy) => matchFilter({
+        dateField: 'timestamp', startDate, endDate, machineName, machineColumn: 'machine_name', legacyMachine: legacy,
         where: reason ? [{ field: 'reason', value: reason }] : []
       });
-      const docs = await col('screenshots').find(match)
+      const docs = await withMachineFallback(machineName, (legacy) => col('screenshots').find(match(legacy))
         .sort({ timestamp: -1 })
         .limit(parseInt(limit, 10) || 100)
-        .toArray();
+        .toArray());
       return docs.map(d => mapDoc(withStorage(d)));
     },
 
@@ -395,11 +407,19 @@ function create(cfg, shared) {
       ['agent_heartbeat', { machine_name: 1 }, { unique: true }],
       ['application_usage', { start_time: 1 }],
       ['application_usage', { machine_name: 1 }],
+      // Compound indexes so one machine's day is a range scan instead of a
+      // collection scan plus in-memory sort.
+      ['application_usage', { machine_name: 1, start_time: 1 }],
       ['website_visits', { visit_time: 1 }],
+      ['website_visits', { machine_name: 1, visit_time: 1 }],
       ['file_activities', { timestamp: 1 }],
+      ['file_activities', { machine_name: 1, timestamp: 1 }],
       ['system_events', { timestamp: 1 }],
+      ['system_events', { machine_name: 1, timestamp: 1 }],
       ['screenshots', { timestamp: 1 }],
+      ['screenshots', { machine_name: 1, timestamp: 1 }],
       ['usb_devices', { timestamp: 1 }],
+      ['usb_devices', { machine_name: 1, timestamp: 1 }],
       ['processes', { timestamp: 1 }],
       ['network_connections', { timestamp: 1 }]
     ];
