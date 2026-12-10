@@ -858,7 +858,7 @@ function addAppBlock(content, entry) {
   el.dataset.id = entry.id;
   el.classList.toggle('dimmed', dimmed(entry));
   if (matchDistracting(`${entry.process_name || ''} ${entry.window_title || ''}`)) el.classList.add('alert-block');
-  tip(el, () => `<div class="tt-app">${esc(entry.process_name)}</div><div class="tt-doc">${esc(entry.window_title || 'N/A')}</div><div class="tt-time">${new Date(start).toLocaleTimeString()} - ${new Date(end).toLocaleTimeString()} (${formatDur(entry.duration)})</div>`);
+  tip(el, () => `<div class="tt-app">${esc(entry.process_name)}</div><div class="tt-doc">${esc(entry.window_title || 'N/A')}</div><div class="tt-pc">PC: ${esc(entry.machine_name || 'Local')}</div><div class="tt-time">${new Date(start).toLocaleTimeString()} - ${new Date(end).toLocaleTimeString()} (${formatDur(entry.duration)})</div>`);
   el.addEventListener('click', () => { if (dragMoved) return; selectElement(entry.id); });
   el.addEventListener('dblclick', (e) => {
     e.stopPropagation();
