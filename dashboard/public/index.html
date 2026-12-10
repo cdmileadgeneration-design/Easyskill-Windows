@@ -138,6 +138,52 @@
         .summary-card h3 { font-size: 11px; color: #888; text-transform: uppercase; margin-bottom: 8px; }
         .summary-card .value { font-size: 24px; font-weight: bold; color: #4a90d9; }
         .summary-card .label { font-size: 11px; color: #666; margin-top: 4px; }
+
+        /* Unprofessional-activity alert banner */
+        .alert-bar { display: none; background: #4a1f1f; border-bottom: 1px solid #7a2b2b; color: #ffb3b3; font-size: 12px; }
+        .alert-bar.visible { display: block; }
+        .alert-head { display: flex; align-items: center; gap: 10px; padding: 8px 15px; cursor: pointer; flex-wrap: wrap; }
+        .alert-count { font-weight: 700; color: #ff6b6b; }
+        .alert-chips { color: #d98a8a; font-size: 11px; }
+        .alert-toggle { margin-left: auto; color: #888; font-size: 11px; }
+        .alert-list { display: none; max-height: 140px; overflow: auto; background: #3a1a1a; }
+        .alert-list.open { display: block; }
+        .alert-item { display: flex; gap: 12px; padding: 4px 15px; border-top: 1px solid #5a2a2a; cursor: pointer; align-items: baseline; }
+        .alert-item:hover { background: #5a2a2a; }
+        .alert-item .a-name { color: #fff; min-width: 100px; font-weight: 600; }
+        .alert-item .a-kind { color: #cc9988; font-size: 10px; text-transform: uppercase; }
+        .alert-item .a-title { color: #e6b0b0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .alert-item .a-time { color: #aaa; font-size: 11px; }
+        .alert-block { box-shadow: inset 0 0 0 1px #ff5252; }
+
+        /* Settings: unprofessional-activity watchlist editor */
+        .settings-panel { display: none; flex: 1; overflow-y: auto; padding: 20px 22px; }
+        .settings-panel.active { display: block; }
+        .settings-panel h2 { font-size: 15px; color: #fff; font-weight: 600; margin-bottom: 6px; }
+        .settings-panel .settings-sub { font-size: 12px; color: #4a90d9; margin-bottom: 14px; }
+        .settings-hint { font-size: 12px; color: #888; line-height: 1.6; max-width: 760px; margin-bottom: 16px; }
+        .settings-hint b { color: #bbb; font-weight: 600; }
+        .watch-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; max-width: 900px; }
+        .watch-row input { padding: 7px 9px; border: 1px solid #444; border-radius: 4px; background: #2a2a2a; color: #fff; font-size: 12px; }
+        .watch-row .w-label { width: 200px; }
+        .watch-row .w-terms { flex: 1; }
+        .watch-row .w-remove { padding: 6px 10px; border: 1px solid #444; background: #333; color: #e74c3c; border-radius: 4px; cursor: pointer; font-size: 12px; }
+        .watch-row .w-remove:hover { background: #4a1f1f; }
+        .settings-actions { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+        .settings-actions button { padding: 7px 12px; border: 1px solid #444; border-radius: 4px; background: #333; color: #ccc; cursor: pointer; font-size: 12px; }
+        .settings-actions button:hover { background: #444; }
+        .settings-actions .primary { background: #4a90d9; border-color: #4a90d9; color: #fff; }
+        .settings-actions .primary:hover { background: #357abd; }
+        .watchlist-status { font-size: 12px; color: #2ecc71; }
+        .watchlist-status.error { color: #e74c3c; }
+
+        /* Screenshot preview shown when a time is clicked on the timeline */
+        .tl-preview { position: fixed; right: 18px; bottom: 18px; width: 360px; background: #222; border: 1px solid #444; border-radius: 8px; box-shadow: 0 10px 30px rgba(0,0,0,.6); display: none; z-index: 1500; overflow: hidden; }
+        .tl-preview.visible { display: block; }
+        .tl-preview img { width: 100%; display: block; cursor: zoom-in; background: #111; min-height: 120px; }
+        .tl-preview .tp-head { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font-size: 12px; color: #ddd; background: #2a2a2a; }
+        .tl-preview .tp-close { cursor: pointer; color: #e74c3c; font-weight: bold; padding: 0 6px; }
+        .tl-preview .tp-meta { padding: 6px 10px; font-size: 11px; color: #888; }
     </style>
 </head>
 <body>
@@ -179,6 +225,7 @@
                 <button id="tabTimeline" class="today-btn" onclick="switchView('timeline')" style="background:#4a90d9;border-color:#4a90d9;color:#fff;">Timeline</button>
                 <button id="tabScreenshots" onclick="switchView('screenshots')" style="background:#333;border-color:#444;color:#ccc;">Screenshots</button>
                 <button id="tabMachines" onclick="switchView('machines')" style="background:#333;border-color:#444;color:#ccc;">Machines</button>
+                <button id="tabSettings" onclick="switchView('settings')" style="background:#333;border-color:#444;color:#ccc;">Settings</button>
             </div>
             <div id="ssStatus" class="ss-status"></div>
             <div class="tl-controls">
@@ -222,6 +269,7 @@
         <div class="app-legend" id="appLegend"></div>
 
         <div id="timelineView" class="timeline-area">
+            <div id="alertBar" class="alert-bar"></div>
             <div id="timelineNotice" class="timeline-notice"></div>
             <div class="timeline-scroll">
                 <div class="timeline-header">
@@ -251,6 +299,24 @@
                 </thead>
                 <tbody id="machinesBody"></tbody>
             </table>
+        </div>
+
+        <div id="settingsView" class="settings-panel">
+            <h2>Unprofessional activity watchlist</h2>
+            <div class="settings-sub">Used by the alert banner, the timeline highlighting and the alert list.</div>
+            <div class="settings-hint">
+                Add a name and one or more keywords. Any application, window/tab title or website address that
+                contains a keyword is flagged, so the same entry catches the installed app (e.g. <b>Discord.exe</b>),
+                the browser tab (e.g. <b>YouTube - Google Chrome</b>) and the site itself (e.g. <b>youtube.com</b>).
+                Matching ignores letter case; separate keywords with commas.
+            </div>
+            <div id="watchlistRows"></div>
+            <div class="settings-actions">
+                <button onclick="addWatchEntry()">+ Add entry</button>
+                <button class="primary" onclick="saveWatchlist()">Save watchlist</button>
+                <button onclick="resetWatchlist()">Restore defaults</button>
+                <span id="watchlistStatus" class="watchlist-status"></span>
+            </div>
         </div>
 
         <div id="detailPanel" class="detail-panel">
@@ -295,6 +361,11 @@
     </div>
     
     <div id="tooltip" class="tooltip" style="display:none;"></div>
+    <div id="tlPreview" class="tl-preview">
+        <div class="tp-head"><span id="tlPreviewTime"></span><span class="tp-close" onclick="document.getElementById('tlPreview').classList.remove('visible'); event.stopPropagation();">✕</span></div>
+        <img id="tlPreviewImg" alt="screenshot">
+        <div class="tp-meta" id="tlPreviewMeta"></div>
+    </div>
     <div id="ssViewer" class="ss-viewer" onclick="this.classList.remove('active')"><img id="ssViewerImg"></div>
 
     <script src="/app.js"></script>

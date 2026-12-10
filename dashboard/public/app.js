@@ -11,6 +11,44 @@ const USB_COLORS = { connect: '#2ecc71', disconnect: '#e74c3c' };
 const SYSTEM_COLORS = { idle: '#f39c12', active: '#2ecc71', shutdown: '#e74c3c', start: '#3498db', other: '#9b59b6' };
 const appColors = {};
 
+// Destracting / "unprofessional" destinations. Matched case-insensitively against
+// an app's process name + window title (installed or browser tab) AND against a
+// visited website's URL + title. The list below is only the built-in default:
+// the active watchlist is loaded from the server and edited in the Settings tab.
+const DEFAULT_DISTRACTING = [
+  { label: 'YouTube', terms: ['youtube'] },
+  { label: 'Instagram', terms: ['instagram'] },
+  { label: 'Facebook', terms: ['facebook'] },
+  { label: 'TikTok', terms: ['tiktok'] },
+  { label: 'X / Twitter', terms: ['twitter', 'x.com'] },
+  { label: 'Reddit', terms: ['reddit'] },
+  { label: 'Netflix', terms: ['netflix'] },
+  { label: 'Snapchat', terms: ['snapchat'] },
+  { label: 'Twitch', terms: ['twitch'] },
+  { label: 'Discord', terms: ['discord'] },
+  { label: 'WhatsApp', terms: ['whatsapp'] },
+  { label: 'Telegram', terms: ['telegram'] },
+  { label: 'Pinterest', terms: ['pinterest'] },
+  { label: 'Tumblr', terms: ['tumblr'] },
+  { label: 'Hulu', terms: ['hulu'] },
+  { label: 'Disney+', terms: ['disneyplus', 'disney+'] },
+  { label: 'Prime Video', terms: ['primevideo', 'prime video'] }
+];
+
+// Active watchlist: the built-in defaults until the server sends a saved one.
+let watchlist = DEFAULT_DISTRACTING.map(d => ({ label: d.label, terms: [...d.terms] }));
+
+// Returns the matching distracting label for a lower-cased haystack, or null.
+function matchDistracting(haystack) {
+  const h = String(haystack || '').toLowerCase();
+  if (!h) return null;
+  for (const d of watchlist) {
+    for (const t of d.terms) { if (t && h.includes(t)) return d.label; }
+  }
+  return null;
+}
+
+
 let currentView = 'timeline';
 let currentMachine = '';
 let machines = [];
@@ -21,7 +59,7 @@ const TICK_STEPS = [60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3,
   3600e3, 2 * 3600e3, 3 * 3600e3, 6 * 3600e3, 12 * 3600e3, 24 * 3600e3];
 
 const view = { start: 0, end: 0, dayStart: 0, dayEnd: 0 };
-const data = { apps: [], files: [], sites: [], usb: [], sys: [], shots: [], summary: null };
+const data = { apps: [], files: [], sites: [], usb: [], sys: [], shots: [], summary: null, alerts: [] };
 let focusApp = '';
 let selectedId = null;
 let loadSeq = 0;
@@ -154,6 +192,7 @@ async function restoreSession() {
     enterDashboard(saved.user || { username: '' });
     fillMachineSelect();
     updateMachineStatus();
+    await loadWatchlist();
     await loadTimeline();
   } catch (e) { /* logged out or offline - stay on the login page */ }
 }
@@ -173,6 +212,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       enterDashboard(d.user);
       document.getElementById('timelineDate').value = localDateStr();
       await loadMachines();
+      await loadWatchlist();
       loadTimeline();
     } else { alert(d.error || 'Invalid credentials'); }
   } catch (e2) { alert('Connection error'); }
@@ -320,12 +360,13 @@ function switchView(view) {
   document.getElementById('timelineView').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('ssView').classList.toggle('active', view === 'screenshots');
   document.getElementById('machinesView').classList.toggle('active', view === 'machines');
+  document.getElementById('settingsView').classList.toggle('active', view === 'settings');
   document.getElementById('detailPanel').style.display = view === 'timeline' ? 'block' : 'none';
   document.getElementById('appLegend').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('summaryCards').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('tlHint').style.display = view === 'timeline' ? 'block' : 'none';
 
-  const tabs = { timeline: 'tabTimeline', screenshots: 'tabScreenshots', machines: 'tabMachines' };
+  const tabs = { timeline: 'tabTimeline', screenshots: 'tabScreenshots', machines: 'tabMachines', settings: 'tabSettings' };
   Object.entries(tabs).forEach(([name, id]) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -338,6 +379,7 @@ function switchView(view) {
   if (view === 'timeline') loadTimeline();
   if (view === 'screenshots') loadScreenshots();
   if (view === 'machines') { renderMachines(); loadMachines(); }
+  if (view === 'settings') renderWatchlistEditor();
 }
 
 function switchDetailTab(tab, el) {
@@ -431,11 +473,186 @@ function refreshNow() {
 // Rendering - structure (lanes + elements) vs view (positions)
 // ---------------------------------------------------------------------------
 function render() {
+  computeAlerts();
   renderLegend();
   renderSummary();
   renderTables();
+  renderAlerts();
   buildLanes();
   applyView();
+}
+
+// ---------------------------------------------------------------------------
+// Settings - unprofessional-activity watchlist editor
+// ---------------------------------------------------------------------------
+// Loads the saved watchlist (null = built-in defaults) and refreshes whatever
+// is currently on screen so new keywords take effect immediately.
+async function loadWatchlist() {
+  try {
+    const out = await api('/settings/watchlist');
+    watchlist = Array.isArray(out?.watchlist)
+      ? out.watchlist.map(w => ({ label: w.label, terms: (w.terms || []).map(t => String(t).toLowerCase()) }))
+      : DEFAULT_DISTRACTING.map(d => ({ label: d.label, terms: [...d.terms] }));
+  } catch (e) {
+    if (e && e.sessionExpired) throw e;
+    console.error('Failed to load watchlist:', e);
+  }
+  if (view.start) render();
+  renderWatchlistEditor();
+}
+
+function renderWatchlistEditor() {
+  const host = document.getElementById('watchlistRows');
+  if (!host) return;
+  host.innerHTML = '';
+  watchlist.forEach(entry => host.appendChild(watchRow(entry.label, entry.terms.join(', '))));
+}
+
+function watchRow(label, terms) {
+  const row = document.createElement('div');
+  row.className = 'watch-row';
+  row.innerHTML = `
+    <input class="w-label" type="text" maxlength="60" placeholder="Name (e.g. YouTube)">
+    <input class="w-terms" type="text" maxlength="600" placeholder="Keywords, comma separated (e.g. youtube, youtu.be)">
+    <button class="w-remove" title="Remove this entry" onclick="this.closest('.watch-row').remove()">\u2715</button>`;
+  row.querySelector('.w-label').value = label || '';
+  row.querySelector('.w-terms').value = terms || '';
+  return row;
+}
+
+function addWatchEntry() {
+  const host = document.getElementById('watchlistRows');
+  if (!host) return;
+  const row = watchRow('', '');
+  host.appendChild(row);
+  row.querySelector('.w-label').focus();
+}
+
+// Reads the editor into [{ label, terms }]. Empty rows are ignored; a row with
+// a name but no keyword is a validation error (a silent save would disable it).
+function readWatchlistEditor() {
+  const rows = [...document.querySelectorAll('#watchlistRows .watch-row')];
+  const out = [];
+  for (const row of rows) {
+    const label = row.querySelector('.w-label').value.trim();
+    const terms = row.querySelector('.w-terms').value.split(',').map(t => t.trim().toLowerCase()).filter(Boolean);
+    if (!label && !terms.length) continue;
+    if (!label) throw new Error('Every entry needs a name.');
+    if (!terms.length) throw new Error(`"${label}" needs at least one keyword.`);
+    out.push({ label, terms });
+  }
+  return out;
+}
+
+function setWatchlistStatus(message, isError) {
+  const el = document.getElementById('watchlistStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = `watchlist-status${isError ? ' error' : ''}`;
+}
+
+async function saveWatchlist() {
+  let entries;
+  try {
+    entries = readWatchlistEditor();
+  } catch (e) {
+    setWatchlistStatus(e.message, true);
+    return;
+  }
+  setWatchlistStatus('Saving...', false);
+  try {
+    const r = await fetch(`${API}/settings/watchlist`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({ watchlist: entries })
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    watchlist = (out.watchlist || []).map(w => ({ label: w.label, terms: w.terms || [] }));
+    renderWatchlistEditor();
+    render();
+    setWatchlistStatus(`Saved - ${watchlist.length} entr${watchlist.length === 1 ? 'y' : 'ies'} active.`, false);
+  } catch (e) {
+    setWatchlistStatus(`Save failed: ${e.message}`, true);
+  }
+}
+
+async function resetWatchlist() {
+  if (!confirm('Restore the default watchlist? Your custom entries will be removed.')) return;
+  setWatchlistStatus('Restoring...', false);
+  try {
+    const r = await fetch(`${API}/settings/watchlist`, {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    watchlist = DEFAULT_DISTRACTING.map(d => ({ label: d.label, terms: [...d.terms] }));
+    renderWatchlistEditor();
+    render();
+    setWatchlistStatus('Default watchlist restored.', false);
+  } catch (e) {
+    setWatchlistStatus(`Restore failed: ${e.message}`, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Unprofessional-activity detection
+// ---------------------------------------------------------------------------
+// Scans the loaded application segments and website visits; a hit on either an
+// installed app / browser tab title or a visited URL is flagged.
+function computeAlerts() {
+  const out = [];
+  for (const e of data.apps) {
+    const label = matchDistracting(`${e.process_name || ''} ${e.window_title || ''}`);
+    if (!label) continue;
+    const start = new Date(e.start_time).getTime();
+    let end = new Date(e.end_time).getTime();
+    if (!isFinite(end)) end = start + (Number(e.duration) || 0) * 1000;
+    out.push({ label, kind: 'app', source: e.process_name || '', title: e.window_title || '', url: '', start, end });
+  }
+  for (const s of data.sites) {
+    const label = matchDistracting(`${s.url || ''} ${s.title || ''}`);
+    if (!label) continue;
+    const start = new Date(s.visit_time).getTime();
+    const dur = Number(s.duration) || 0;
+    out.push({ label, kind: 'site', source: s.browser || '', title: s.title || s.url || '', url: s.url || '', start, end: start + dur * 1000 });
+  }
+  out.sort((a, b) => b.start - a.start);
+  data.alerts = out;
+}
+
+function renderAlerts() {
+  const bar = document.getElementById('alertBar');
+  if (!bar) return;
+  const alerts = data.alerts || [];
+  if (!alerts.length) { bar.classList.remove('visible'); bar.innerHTML = ''; return; }
+
+  const byLabel = new Map();
+  for (const a of alerts) byLabel.set(a.label, (byLabel.get(a.label) || 0) + 1);
+  const chips = [...byLabel.entries()].sort((a, b) => b[1] - a[1])
+    .map(([l, c]) => `${esc(l)} \u00d7${c}`).join(', ');
+  const total = alerts.length;
+
+  bar.innerHTML = `
+    <div class="alert-head" onclick="document.getElementById('alertList').classList.toggle('open')">
+      <span class="alert-count">\u26a0 ${total} unprofessional activit${total === 1 ? 'y' : 'ies'} detected</span>
+      <span class="alert-chips">${chips}</span>
+      <span class="alert-toggle">click to expand</span>
+    </div>
+    <div class="alert-list" id="alertList">${alerts.slice(0, 150).map((a, i) =>
+      `<div class="alert-item" onclick="jumpToAlert(${i})"><span class="a-name">${esc(a.label)}</span><span class="a-kind">${a.kind === 'site' ? 'web' : 'app'}</span><span class="a-title">${esc(a.title || a.url || a.source)}</span><span class="a-time">${new Date(a.start).toLocaleTimeString()}</span></div>`
+    ).join('')}</div>`;
+  bar.classList.add('visible');
+}
+
+function jumpToAlert(i) {
+  const a = (data.alerts || [])[i];
+  if (!a) return;
+  switchView('timeline');
+  const end = Math.max(a.end || a.start, a.start + 60000);
+  zoomToRange(a.start, end);
+  showPreviewAt(a.start, a.label);
 }
 
 function pct(t) {
@@ -591,6 +808,7 @@ function buildLanes() {
     const color = BROWSER_COLORS[entry.browser] || '#666';
     const el = addBlock(siteLane.content, 'doc-block', start, Math.max(end, start), color, { id: entry.id });
     el.classList.toggle('dimmed', Boolean(focusApp));
+    if (matchDistracting(`${entry.url || ''} ${entry.title || ''}`)) el.classList.add('alert-block');
     tip(el, () => `<div class="tt-app" style="color:${color}">${esc(entry.browser)}</div><div class="tt-doc">${esc(entry.title || entry.url || 'N/A')}</div><div class="tt-doc" style="font-size:10px;color:#666;">${esc(entry.url || '')}</div><div class="tt-time">${new Date(start).toLocaleTimeString()}${dur ? ' (' + formatDur(dur) + ')' : ''}</div>`);
     el.addEventListener('click', () => { if (dragMoved) return; selectElement(entry.id); });
   });
@@ -639,6 +857,7 @@ function addAppBlock(content, entry) {
   el.id = `blk-${entry.id}`;
   el.dataset.id = entry.id;
   el.classList.toggle('dimmed', dimmed(entry));
+  if (matchDistracting(`${entry.process_name || ''} ${entry.window_title || ''}`)) el.classList.add('alert-block');
   tip(el, () => `<div class="tt-app">${esc(entry.process_name)}</div><div class="tt-doc">${esc(entry.window_title || 'N/A')}</div><div class="tt-time">${new Date(start).toLocaleTimeString()} - ${new Date(end).toLocaleTimeString()} (${formatDur(entry.duration)})</div>`);
   el.addEventListener('click', () => { if (dragMoved) return; selectElement(entry.id); });
   el.addEventListener('dblclick', (e) => {
@@ -730,6 +949,39 @@ function renderTables() {
     const time = new Date(e.timestamp);
     return `<tr><td><span class="color-dot" style="background:${style.color}"></span></td><td>${esc(style.label)}</td><td>${esc(e.event_data || '')}</td><td>${time.toLocaleTimeString()}</td></tr>`;
   }).join('');
+}
+
+// ---------------------------------------------------------------------------
+// Screenshot-at-time preview (click the timeline to see the screen then)
+// ---------------------------------------------------------------------------
+function nearestShot(ts) {
+  let best = null;
+  let bestDist = Infinity;
+  for (const s of data.shots) {
+    const t = new Date(s.timestamp).getTime();
+    if (!isFinite(t)) continue;
+    const d = Math.abs(t - ts);
+    if (d < bestDist) { bestDist = d; best = s; }
+  }
+  return best ? { shot: best, dist: bestDist } : null;
+}
+
+function showPreviewAt(ts, label) {
+  const box = document.getElementById('tlPreview');
+  if (!box) return;
+  const near = nearestShot(ts);
+  if (!near) { box.classList.remove('visible'); return; }
+  const s = near.shot;
+  const img = document.getElementById('tlPreviewImg');
+  img.src = `${API}/screenshots/image/${encodeURIComponent(s.id)}?token=${encodeURIComponent(token)}`;
+  img.onclick = () => viewScreenshot(s.id);
+  document.getElementById('tlPreviewTime').textContent = new Date(new Date(s.timestamp).getTime()).toLocaleTimeString();
+  const secs = Math.round(near.dist / 1000);
+  const when = secs <= 2 ? 'at this moment' : `${secs}s from the selected time`;
+  const flag = label ? `\u26a0 ${label} \u00b7 ` : '';
+  document.getElementById('tlPreviewMeta').textContent =
+    `${flag}${s.reason || 'screenshot'} \u00b7 ${when} \u00b7 ${s.machine_name || 'Local'}`;
+  box.classList.add('visible');
 }
 
 // ---------------------------------------------------------------------------
@@ -830,6 +1082,17 @@ function initTimelineInteraction() {
     lanes.classList.remove('panning');
     document.body.style.cursor = '';
     setTimeout(() => { dragMoved = false; }, 0);
+  });
+
+  // Click on the timeline to open the screenshot captured nearest that time.
+  lanes.addEventListener('click', (e) => {
+    if (currentView !== 'timeline' || !view.start || dragMoved) return;
+    const content = e.target.closest('.lane-content');
+    if (!content) return;
+    const rect = content.getBoundingClientRect();
+    if (!rect || !rect.width) return;
+    const frac = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    showPreviewAt(view.start + frac * (view.end - view.start));
   });
 
   document.addEventListener('keydown', (e) => {

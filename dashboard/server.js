@@ -4,6 +4,7 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const path = require('path');
 const os = require('os');
+const fs = require('fs');
 const crypto = require('crypto');
 
 const CFG = require('./config');
@@ -38,6 +39,50 @@ if (!AGENT_KEY) {
 
 let db = null;        // datastore (mongodb | sqlite) - assigned in start()
 let storage = null;   // storage adapter (cloudinary | s3 | local) - assigned in start()
+
+// ---------------------------------------------------------------------------
+// Dashboard settings (editable from Settings tab, stored next to the database
+// so they survive restarts and are shared by every dashboard user)
+// ---------------------------------------------------------------------------
+const SETTINGS_PATH = path.join(path.dirname(CFG.database.auditPath), 'dashboard-settings.json');
+
+function readSettings() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeSettings(settings) {
+  fs.mkdirSync(path.dirname(SETTINGS_PATH), { recursive: true });
+  const tmp = `${SETTINGS_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(settings, null, 2), 'utf8');
+  fs.renameSync(tmp, SETTINGS_PATH);
+}
+
+// A watchlist entry is { label, terms[] }. Validation is deliberately strict so
+// a malformed save can never disable the alerting by accident.
+function validateWatchlist(raw) {
+  if (!Array.isArray(raw)) throw Object.assign(new Error('watchlist must be an array'), { status: 400 });
+  if (raw.length > 200) throw Object.assign(new Error('watchlist is limited to 200 entries'), { status: 400 });
+  const clean = [];
+  for (const entry of raw) {
+    const label = String(entry?.label ?? '').trim();
+    const terms = (Array.isArray(entry?.terms) ? entry.terms : [])
+      .map(t => String(t ?? '').trim().toLowerCase()).filter(Boolean);
+    if (!label) throw Object.assign(new Error('every entry needs a name'), { status: 400 });
+    if (label.length > 60) throw Object.assign(new Error(`entry name too long: ${label.slice(0, 60)}...`), { status: 400 });
+    if (!terms.length) throw Object.assign(new Error(`"${label}" needs at least one keyword`), { status: 400 });
+    if (terms.length > 20) throw Object.assign(new Error(`"${label}" has too many keywords (max 20)`), { status: 400 });
+    for (const t of terms) {
+      if (t.length > 60) throw Object.assign(new Error(`keyword too long in "${label}"`), { status: 400 });
+    }
+    clean.push({ label, terms: [...new Set(terms)] });
+  }
+  return clean;
+}
 
 // ---------------------------------------------------------------------------
 // Audit log (append-only trail of privileged actions)
@@ -467,6 +512,33 @@ app.get('/api/machines', apiLimiter, authenticate, h(async (req, res) => {
     });
   }
   res.json(machines);
+}));
+
+// ---------------------------------------------------------------------------
+// Settings - unprofessional-activity watchlist
+// ---------------------------------------------------------------------------
+// GET returns the saved watchlist, or null when the dashboard should use its
+// built-in defaults.
+app.get('/api/settings/watchlist', apiLimiter, authenticate, h(async (req, res) => {
+  const saved = readSettings().watchlist;
+  res.json({ watchlist: Array.isArray(saved) ? saved : null });
+}));
+
+app.put('/api/settings/watchlist', apiLimiter, authenticate, h(async (req, res) => {
+  const watchlist = validateWatchlist(req.body?.watchlist);
+  const settings = readSettings();
+  settings.watchlist = watchlist;
+  writeSettings(settings);
+  await audit('update_watchlist', { by: req.user.username, entries: watchlist.length }, req);
+  res.json({ success: true, watchlist });
+}));
+
+app.delete('/api/settings/watchlist', apiLimiter, authenticate, h(async (req, res) => {
+  const settings = readSettings();
+  delete settings.watchlist;
+  writeSettings(settings);
+  await audit('reset_watchlist', { by: req.user.username }, req);
+  res.json({ success: true, watchlist: null });
 }));
 
 // ---------------------------------------------------------------------------
