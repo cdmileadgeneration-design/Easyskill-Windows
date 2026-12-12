@@ -385,6 +385,30 @@ function create(cfg, shared) {
       return col('file_activities').countDocuments();
     },
 
+    // See the sqlite backend: drop every document a machine ever reported,
+    // returning its screenshot storage refs so the caller can remove the blobs.
+    async deleteMachine(machineName) {
+      const name = String(machineName ?? '').trim();
+      if (!name) throw badRequest('machine name required');
+      const match = { machine_name: { $in: shared.machineVariants(name) } };
+
+      const staleScreenshots = [];
+      const shots = await col('screenshots').find(match).project({ storage: 1, file_path: 1 }).toArray();
+      for (const doc of shots) {
+        const ref = withStorage(doc).storage;
+        if (ref) staleScreenshots.push(ref);
+      }
+
+      let rows = 0;
+      for (const table of MACHINE_TABLES) {
+        try {
+          const res = await col(table).deleteMany(match);
+          rows += res.deletedCount || 0;
+        } catch (e) { /* collection may not exist yet */ }
+      }
+      return { machine: name, rows, staleScreenshots };
+    },
+
     async appendAudit(entry) {
       try {
         await col('audit_log').insertOne({ ...entry, ts: entry.ts || new Date().toISOString() });
@@ -434,6 +458,13 @@ function create(cfg, shared) {
 
   return api;
 }
+
+// Every collection that carries a machine_name field.
+const MACHINE_TABLES = [
+  'application_usage', 'website_visits', 'file_activities', 'system_events',
+  'screenshots', 'usb_devices', 'processes', 'network_connections',
+  'installed_software', 'agent_heartbeat', 'ingest_batches'
+];
 
 function badRequest(message) {
   const err = new Error(message);

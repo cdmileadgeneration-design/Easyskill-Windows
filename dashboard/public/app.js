@@ -155,10 +155,16 @@ function systemEventStyle(entry) {
 // ---------------------------------------------------------------------------
 // API + session
 // ---------------------------------------------------------------------------
-async function api(endpoint, params = {}) {
+async function api(endpoint, params = {}, options = {}) {
   const url = new URL(`${API}${endpoint}`);
   Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') url.searchParams.append(k, v); });
-  const r = await fetch(url, { headers: { 'Authorization': `Bearer ${token}` } });
+  const headers = { 'Authorization': `Bearer ${token}` };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const r = await fetch(url, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined
+  });
   if (r.status === 401) { logout(); const err = new Error('Session expired'); err.sessionExpired = true; throw err; }
   let parsed = null;
   try { parsed = await r.json(); } catch (e) { parsed = null; }
@@ -307,7 +313,7 @@ function renderMachines() {
 
   if (!rows.length) {
     summary.textContent = '';
-    body.innerHTML = '<tr><td colspan="6" class="m-dim">No machine has reported a heartbeat yet.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" class="m-dim">No machine has reported a heartbeat yet.</td></tr>';
     return;
   }
 
@@ -317,6 +323,7 @@ function renderMachines() {
   body.innerHTML = rows.map(({ m, ok, status }) => {
     const platform = platformLabel(m.platform);
     return `<tr data-machine="${esc(m.machine_name)}" onclick="focusMachine(this.dataset.machine)" title="Show this machine's timeline">
+      <td onclick="event.stopPropagation()"><input type="checkbox" class="m-select" data-machine="${esc(m.machine_name)}" onchange="markSelected(this)" title="Select for removal"></td>
       <td><span class="m-badge ${status}">${status === 'online' ? '● Live' : status === 'offline' ? '○ Offline' : '· Never'}</span></td>
       <td><span class="m-name">${esc(m.machine_name)}</span>${m.is_local ? ' <span class="m-dim">(this server)</span>' : ''}${m.hostname && m.hostname !== m.machine_name ? ` <span class="m-dim">${esc(m.hostname)}</span>` : ''}</td>
       <td>${platform ? `<span class="m-badge">${platform}</span>` : '<span class="m-dim">unknown</span>'}</td>
@@ -325,6 +332,64 @@ function renderMachines() {
       <td class="m-dim" title="${ok ? esc(new Date(m.last_seen).toLocaleString()) : 'never'}">${ok ? relTime(m.last_seen) : 'never'}</td>
     </tr>`;
   }).join('');
+
+  updateRemoveButton();
+}
+
+// --- Removing machines ------------------------------------------------------
+function markSelected(checkbox) {
+  const row = checkbox.closest('tr');
+  if (row) row.classList.toggle('selected', checkbox.checked);
+  updateRemoveButton();
+}
+
+function selectAllMachines(checked) {
+  document.querySelectorAll('#machinesBody .m-select').forEach(cb => {
+    cb.checked = checked;
+    const row = cb.closest('tr');
+    if (row) row.classList.toggle('selected', checked);
+  });
+  updateRemoveButton();
+}
+
+function selectedMachines() {
+  return [...document.querySelectorAll('#machinesBody .m-select:checked')].map(cb => cb.dataset.machine);
+}
+
+function updateRemoveButton() {
+  const btn = document.getElementById('removeMachinesBtn');
+  if (!btn) return;
+  const count = selectedMachines().length;
+  btn.disabled = count === 0;
+  btn.textContent = count ? `Remove selected (${count})` : 'Remove selected';
+}
+
+async function removeSelectedMachines() {
+  const names = selectedMachines();
+  if (!names.length) return;
+  const sure = confirm(
+    `Remove ${names.length} machine${names.length === 1 ? '' : 's'} and ALL of their recorded data?\n\n` +
+    names.join('\n') + '\n\nThis cannot be undone.'
+  );
+  if (!sure) return;
+
+  const btn = document.getElementById('removeMachinesBtn');
+  const status = document.getElementById('removeMachinesStatus');
+  btn.disabled = true;
+  if (status) status.textContent = 'Removing...';
+  try {
+    const res = await api('/admin/machines/remove', {}, { method: 'POST', body: { machines: names } });
+    const rows = (res.removed || []).reduce((sum, r) => sum + (r.rows || 0), 0);
+    if (names.includes(currentMachine)) currentMachine = '';
+    const selectAll = document.getElementById('machinesSelectAll');
+    if (selectAll) selectAll.checked = false;
+    await loadMachines();
+    if (currentView === 'timeline') loadTimeline();
+    if (status) status.textContent = `Removed ${names.length} machine${names.length === 1 ? '' : 's'} (${rows} rows).`;
+  } catch (e) {
+    if (status) status.textContent = `Failed: ${e.message}`;
+    updateRemoveButton();
+  }
 }
 
 function focusMachine(name) {

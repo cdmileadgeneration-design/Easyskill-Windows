@@ -576,6 +576,39 @@ app.post('/api/admin/purge-retention', apiLimiter, authenticate, h(async (req, r
   res.json({ success: true });
 }));
 
+// Remove machines from the fleet: every row they reported, their heartbeat and
+// their screenshot blobs. Test machines and hosts that were reinstalled under
+// another name otherwise stay in the dropdown forever and are re-scanned on
+// every dashboard load.
+app.post('/api/admin/machines/remove', apiLimiter, authenticate, h(async (req, res) => {
+  const list = req.body?.machines;
+  if (!Array.isArray(list) || !list.length) {
+    throw Object.assign(new Error('machines array required'), { status: 400 });
+  }
+  if (list.length > 100) {
+    throw Object.assign(new Error('too many machines in one request (max 100)'), { status: 400 });
+  }
+  const names = [...new Set(list.map(n => String(n ?? '').trim()).filter(Boolean))];
+  if (!names.length) throw Object.assign(new Error('machines array required'), { status: 400 });
+  if (names.some(n => n.length > 100)) {
+    throw Object.assign(new Error('machine name too long'), { status: 400 });
+  }
+
+  const removed = [];
+  for (const name of names) {
+    const result = await db.deleteMachine(name);
+    let blobsRemoved = 0;
+    for (const ref of result.staleScreenshots || []) {
+      try { await storageFor(CFG, ref?.provider).remove(ref); blobsRemoved++; } catch (e) { /* best effort */ }
+    }
+    removed.push({ machine: name, rows: result.rows || 0, screenshots: (result.staleScreenshots || []).length, blobsRemoved });
+    console.log(`[Admin] Removed machine ${name}: ${result.rows || 0} rows, ${blobsRemoved} screenshot(s)`);
+  }
+
+  await audit('remove_machines', { by: req.user.username, machines: names }, req);
+  res.json({ success: true, removed });
+}));
+
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'index.html'));
 });

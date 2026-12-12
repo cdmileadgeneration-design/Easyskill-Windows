@@ -555,6 +555,29 @@ function create(cfg, shared) {
       return queryOne('SELECT COUNT(*) as c FROM file_activities')?.c || 0;
     },
 
+    // Removes one machine completely: every row it ever reported plus its
+    // heartbeat, so it stops appearing in the dropdown and stops costing the
+    // dashboard a scan on every load. Screenshot storage references are
+    // returned so the caller can delete the blobs before the rows are gone.
+    async deleteMachine(machineName) {
+      const name = String(machineName ?? '').trim();
+      if (!name) throw badRequest('machine name required');
+
+      const staleScreenshots = [];
+      for (const row of queryAll(`SELECT id, file_path, storage_json FROM screenshots WHERE machine_name = ? COLLATE NOCASE`, [name])) {
+        const ref = parseStorage(row).storage;
+        if (ref) staleScreenshots.push(ref);
+      }
+
+      let rows = 0;
+      for (const table of MACHINE_TABLES) {
+        run(`DELETE FROM ${table} WHERE machine_name = ? COLLATE NOCASE`, [name]);
+        rows += db.getRowsModified();
+      }
+      persist(true);
+      return { machine: name, rows, staleScreenshots };
+    },
+
     async appendAudit(entry) {
       try {
         const dir = path.dirname(auditPath);
@@ -578,6 +601,13 @@ function create(cfg, shared) {
 
   return api;
 }
+
+// Every table that carries a machine_name column.
+const MACHINE_TABLES = [
+  'application_usage', 'website_visits', 'file_activities', 'system_events',
+  'screenshots', 'usb_devices', 'processes', 'network_connections',
+  'installed_software', 'agent_heartbeat', 'ingest_batches'
+];
 
 function badRequest(message) {
   const err = new Error(message);

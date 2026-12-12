@@ -129,6 +129,11 @@
         .machines-panel .m-badge.online { background: #173d29; color: #2ecc71; }
         .machines-panel .m-badge.offline { background: #4a1f1f; color: #e74c3c; }
         .machines-panel .m-badge.never { background: #333; color: #888; }
+        .machines-actions { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; font-size: 12px; }
+        .machines-actions button { background: #4a1f1f; border: 1px solid #7a2b2b; color: #ffb3b3; padding: 5px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+        .machines-actions button:disabled { background: #2a2a2a; border-color: #333; color: #666; cursor: default; }
+        .machines-panel tbody tr.selected { background: #2a1f1f; }
+        .machines-panel input[type=checkbox] { cursor: pointer; }
         
         .ss-viewer { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.9); display: none; align-items: center; justify-content: center; z-index: 2000; cursor: pointer; }
         .ss-viewer.active { display: flex; }
@@ -287,9 +292,14 @@
 
         <div id="machinesView" class="machines-panel">
             <div class="machines-summary" id="machinesSummary"></div>
+            <div class="machines-actions">
+                <button id="removeMachinesBtn" onclick="removeSelectedMachines()" disabled>Remove selected</button>
+                <span id="removeMachinesStatus" class="m-dim"></span>
+            </div>
             <table>
                 <thead>
                     <tr>
+                        <th style="width:34px;"><input type="checkbox" id="machinesSelectAll" onchange="selectAllMachines(this.checked)" title="Select all machines"></th>
                         <th style="width:90px;">Status</th>
                         <th>Machine</th>
                         <th style="width:100px;">Platform</th>
