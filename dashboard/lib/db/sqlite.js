@@ -596,6 +596,148 @@ function create(cfg, shared) {
       } catch (e) {
         return [];
       }
+    },
+
+    // --- Phase 1: search, reports -----------------------------------------
+
+    // One keyword across every lane the timeline renders. Rows come back in a
+    // normalised shape so the client can render one list and jump to any hit.
+    async search({ q, startDate, endDate, machineName, limit = 100 } = {}) {
+      const term = String(q || '').trim().slice(0, 200);
+      if (!term) return [];
+      const like = `%${term}%`;
+      const mc = shared.machineClauseSql(machineName, 'machine_name');
+      const lim = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
+      const out = [];
+
+      const appRange = shared.dateClauseSql('start_time', startDate, endDate);
+      for (const r of queryAll(
+        `SELECT id, process_name, window_title, start_time, end_time, duration, machine_name
+           FROM application_usage
+          WHERE (process_name LIKE ? OR window_title LIKE ?)${appRange.sql}${mc.sql}
+          ORDER BY start_time DESC LIMIT ?`,
+        [like, like, ...appRange.params, ...mc.params, lim]
+      )) {
+        out.push({ kind: 'application', id: r.id, name: r.process_name, title: r.window_title,
+          time: r.start_time, end: r.end_time, duration: r.duration, machine_name: r.machine_name });
+      }
+
+      const webRange = shared.dateClauseSql('visit_time', startDate, endDate);
+      for (const r of queryAll(
+        `SELECT id, url, title, browser, visit_time, duration, machine_name
+           FROM website_visits
+          WHERE (url LIKE ? OR title LIKE ?)${webRange.sql}${mc.sql}
+          ORDER BY visit_time DESC LIMIT ?`,
+        [like, like, ...webRange.params, ...mc.params, lim]
+      )) {
+        out.push({ kind: 'website', id: r.id, name: r.url, title: r.title,
+          time: r.visit_time, end: null, duration: r.duration, machine_name: r.machine_name });
+      }
+
+      const fileRange = shared.dateClauseSql('timestamp', startDate, endDate);
+      for (const r of queryAll(
+        `SELECT id, file_path, activity_type, timestamp, machine_name
+           FROM file_activities
+          WHERE file_path LIKE ?${fileRange.sql}${mc.sql}
+          ORDER BY timestamp DESC LIMIT ?`,
+        [like, ...fileRange.params, ...mc.params, lim]
+      )) {
+        out.push({ kind: 'file', id: r.id, name: r.activity_type, title: r.file_path,
+          time: r.timestamp, end: null, duration: null, machine_name: r.machine_name });
+      }
+
+      const sysRange = shared.dateClauseSql('timestamp', startDate, endDate);
+      for (const r of queryAll(
+        `SELECT id, event_type, event_data, timestamp, machine_name
+           FROM system_events
+          WHERE (event_type LIKE ? OR event_data LIKE ?)${sysRange.sql}${mc.sql}
+          ORDER BY timestamp DESC LIMIT ?`,
+        [like, like, ...sysRange.params, ...mc.params, lim]
+      )) {
+        out.push({ kind: 'system', id: r.id, name: r.event_type, title: r.event_data,
+          time: r.timestamp, end: null, duration: null, machine_name: r.machine_name });
+      }
+
+      out.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+      return out.slice(0, lim);
+    },
+
+    async reportApplications({ startDate, endDate, machineName, limit = 1000 } = {}) {
+      const r = shared.dateClauseSql('start_time', startDate, endDate);
+      const mc = shared.machineClauseSql(machineName, 'machine_name');
+      return queryAll(
+        `SELECT process_name,
+                COALESCE(SUM(duration),0) as total_duration,
+                COUNT(*) as sessions,
+                COUNT(DISTINCT substr(start_time,1,10)) as active_days,
+                MIN(start_time) as first_seen,
+                MAX(COALESCE(end_time, start_time)) as last_seen
+           FROM application_usage WHERE 1=1${r.sql}${mc.sql}
+          GROUP BY process_name
+          ORDER BY total_duration DESC
+          LIMIT ${Math.min(Math.max(parseInt(limit, 10) || 1000, 1), 5000)}`,
+        [...r.params, ...mc.params]
+      );
+    },
+
+    async reportWebsites({ startDate, endDate, machineName, limit = 1000 } = {}) {
+      const r = shared.dateClauseSql('visit_time', startDate, endDate);
+      const mc = shared.machineClauseSql(machineName, 'machine_name');
+      return queryAll(
+        `SELECT url,
+                MAX(title) as title,
+                MAX(browser) as browser,
+                COUNT(*) as visits,
+                COALESCE(SUM(duration),0) as total_duration
+           FROM website_visits WHERE 1=1${r.sql}${mc.sql}
+          GROUP BY url
+          ORDER BY visits DESC
+          LIMIT ${Math.min(Math.max(parseInt(limit, 10) || 1000, 1), 5000)}`,
+        [...r.params, ...mc.params]
+      );
+    },
+
+    // Grouped by title as well as process so productivity rules that match a
+    // window title (e.g. a browser tab) are counted correctly. The client
+    // applies the rules - one implementation, no drift between report and
+    // timeline colouring.
+    async reportTitles({ startDate, endDate, machineName, limit = 5000 } = {}) {
+      const r = shared.dateClauseSql('start_time', startDate, endDate);
+      const mc = shared.machineClauseSql(machineName, 'machine_name');
+      return queryAll(
+        `SELECT process_name, window_title,
+                COALESCE(SUM(duration),0) as total_duration,
+                COUNT(*) as sessions
+           FROM application_usage WHERE 1=1${r.sql}${mc.sql}
+          GROUP BY process_name, window_title
+          ORDER BY total_duration DESC
+          LIMIT ${Math.min(Math.max(parseInt(limit, 10) || 5000, 1), 20000)}`,
+        [...r.params, ...mc.params]
+      );
+    },
+
+    // Per-day attendance: when the person started, when they stopped, how long
+    // they were active, how long they were away, and overtime outside the work
+    // window. The row shaping lives in shared.buildAttendance so the Mongo
+    // backend reports exactly the same numbers.
+    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workStart, workEnd } = {}) {
+      const mc = shared.machineClauseSql(machineName, 'machine_name');
+      const appRange = shared.dateClauseSql('start_time', startDate, endDate);
+      const apps = queryAll(
+        `SELECT start_time, end_time, duration, machine_name
+           FROM application_usage WHERE 1=1${appRange.sql}${mc.sql}
+          ORDER BY start_time ASC LIMIT 100000`,
+        [...appRange.params, ...mc.params]
+      );
+      const sysRange = shared.dateClauseSql('timestamp', startDate, endDate);
+      const events = queryAll(
+        `SELECT event_type, event_data, timestamp, machine_name
+           FROM system_events
+          WHERE event_type IN ('idle_start','idle_end') AND 1=1${sysRange.sql}${mc.sql}
+          ORDER BY timestamp ASC LIMIT 100000`,
+        [...sysRange.params, ...mc.params]
+      );
+      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workStart, workEnd });
     }
   };
 

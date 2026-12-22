@@ -8,7 +8,7 @@ const COLORS = ['#e74c3c','#3498db','#2ecc71','#f39c12','#9b59b6','#1abc9c','#e6
 const BROWSER_COLORS = { chrome: '#3498db', edge: '#2ecc71', firefox: '#e67e22' };
 const FILE_COLORS = { create: '#2ecc71', delete: '#e74c3c', modify: '#f39c12', open: '#3498db', access: '#9b59b6' };
 const USB_COLORS = { connect: '#2ecc71', disconnect: '#e74c3c' };
-const SYSTEM_COLORS = { idle: '#f39c12', active: '#2ecc71', shutdown: '#e74c3c', start: '#3498db', other: '#9b59b6' };
+const SYSTEM_COLORS = { idle: '#f39c12', active: '#2ecc71', shutdown: '#e74c3c', start: '#3498db', terminal: '#1abc9c', other: '#9b59b6' };
 const appColors = {};
 
 // Destracting / "unprofessional" destinations. Matched case-insensitively against
@@ -46,6 +46,133 @@ function matchDistracting(haystack) {
     for (const t of d.terms) { if (t && h.includes(t)) return d.label; }
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------
+// Productivity categories (ManicTime-style work / not-work split)
+// ---------------------------------------------------------------------------
+// Classified against the same "process name + window title" haystack the alert
+// banner uses, so one rule colours the timeline, the summary strip and the
+// Productivity report alike. Unproductive is checked first: a specific site
+// (youtube) must beat a generic app name (chrome).
+//
+// Browsers are deliberately absent from the productive list. Otherwise every
+// website not already named unproductive would silently count as work.
+const DEFAULT_PRODUCTIVITY = {
+  productive: [
+    'visual studio code', 'vscode', 'intellij', 'pycharm', 'webstorm', 'sublime text',
+    'notepad++', 'android studio', 'xcode', 'postman', 'insomnia',
+    'docker', 'jenkins', 'github', 'gitlab', 'bitbucket', 'git kraken',
+    'microsoft excel', 'excel', 'microsoft word', 'winword',
+    'microsoft powerpoint', 'powerpnt', 'microsoft outlook', 'outlook',
+    'microsoft teams', 'slack', 'zoom', 'webex',
+    'terminal', 'iterm', 'powershell', 'cmd.exe', 'git bash', 'warp', 'alacritty',
+    'jira', 'confluence', 'notion', 'figma', 'miro', 'datagrip', 'dbeaver',
+    'grafana', 'kibana', 'tableau', 'power bi',
+    'salesforce', 'quickbooks', 'tally', 'odoo', 'zoho',
+    'freshdesk', 'zendesk', 'hubspot', 'asana', 'monday.com'
+  ],
+  unproductive: [
+    'youtube', 'netflix', 'hulu', 'disney+', 'hotstar', 'twitch', 'prime video',
+    'facebook', 'instagram', 'twitter', 'tiktok', 'snapchat', 'reddit', 'pinterest',
+    '9gag', 'imgur', 'tumblr',
+    'spotify', 'steam', 'epic games', 'roblox', 'minecraft', 'valorant', 'fortnite',
+    'chatgpt', 'openai', 'character.ai',
+    'amazon.com', 'amazon.in', 'flipkart', 'myntra', 'ebay', 'aliexpress',
+    'cricbuzz', 'cricinfo', 'espn', 'sportskeeda'
+  ]
+};
+
+const PRODUCTIVITY_COLORS = { productive: '#2ecc71', unproductive: '#e74c3c', neutral: '#7f8c8d' };
+let productivity = {
+  productive: [...DEFAULT_PRODUCTIVITY.productive],
+  unproductive: [...DEFAULT_PRODUCTIVITY.unproductive]
+};
+let colorBy = 'app';   // 'app' per-process colours | 'productivity' work/not-work
+
+function classifyActivity(haystack) {
+  const h = String(haystack || '').toLowerCase();
+  if (!h) return 'neutral';
+  for (const t of productivity.unproductive) { if (t && h.includes(t)) return 'unproductive'; }
+  for (const t of productivity.productive) { if (t && h.includes(t)) return 'productive'; }
+  return 'neutral';
+}
+
+// Pairs the idle_start/idle_end events the agent already sends. idle_start
+// carries how long the user had already been idle, so the interval opens at
+// timestamp - idleMs rather than at the event itself.
+function computeIdleIntervals() {
+  const out = [];
+  const open = new Map();
+  const events = data.sys
+    .filter(e => e.event_type === 'idle_start' || e.event_type === 'idle_end')
+    .slice()
+    .sort((a, b) => new Date(a.timestamp) - new Date(b.timestamp));
+
+  for (const e of events) {
+    const ts = new Date(e.timestamp).getTime();
+    if (!isFinite(ts)) continue;
+    const machine = e.machine_name || '';
+    if (e.event_type === 'idle_start') {
+      let startedAt = ts;
+      try {
+        const idleMs = Number(JSON.parse(e.event_data || '{}').idleMs);
+        if (isFinite(idleMs) && idleMs > 0) startedAt = ts - idleMs;
+      } catch (err) { /* event_data may be absent */ }
+      const prev = open.get(machine);
+      if (prev == null || startedAt < prev) open.set(machine, startedAt);
+    } else {
+      const startedAt = open.get(machine);
+      open.delete(machine);
+      if (startedAt == null || ts <= startedAt) continue;
+      out.push({ start: startedAt, end: ts, machine_name: machine });
+    }
+  }
+  // Still away at the end of the visible day: close it at the day boundary.
+  const dayEnd = view.dayEnd || Date.now();
+  for (const [machine, startedAt] of open) {
+    out.push({ start: startedAt, end: Math.max(dayEnd, startedAt), machine_name: machine });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+function computeProductivityTotals() {
+  const totals = { productive: 0, unproductive: 0, neutral: 0, idle: 0 };
+  for (const e of data.apps) {
+    const cat = classifyActivity(`${e.process_name || ''} ${e.window_title || ''}`);
+    totals[cat] += Number(e.duration) || 0;
+  }
+  for (const iv of computeIdleIntervals()) {
+    totals.idle += Math.max(0, Math.round((iv.end - iv.start) / 1000));
+  }
+  return totals;
+}
+
+function renderProductivityStrip() {
+  const el = document.getElementById('prodStrip');
+  if (!el) return;
+  const t = computeProductivityTotals();
+  const total = t.productive + t.unproductive + t.neutral + t.idle;
+  const pctOf = (v) => total > 0 ? (v / total) * 100 : 0;
+  const stat = (label, seconds, color) => `
+    <div class="prod-stat">
+      <span class="prod-dot" style="background:${color}"></span>
+      <span class="p-val">${formatDur(seconds)}</span>
+      <span class="p-name">${label}</span>
+      <span class="p-pct">${pctOf(seconds).toFixed(0)}%</span>
+    </div>`;
+  el.innerHTML = `
+    <div class="prod-bar" title="Productive · Unproductive · Neutral · Idle">
+      <div class="prod-seg" style="width:${pctOf(t.productive)}%;background:${PRODUCTIVITY_COLORS.productive}"></div>
+      <div class="prod-seg" style="width:${pctOf(t.unproductive)}%;background:${PRODUCTIVITY_COLORS.unproductive}"></div>
+      <div class="prod-seg" style="width:${pctOf(t.neutral)}%;background:${PRODUCTIVITY_COLORS.neutral}"></div>
+      <div class="prod-seg" style="width:${pctOf(t.idle)}%;background:#f39c12;opacity:.55"></div>
+    </div>
+    ${stat('Productive', t.productive, PRODUCTIVITY_COLORS.productive)}
+    ${stat('Unproductive', t.unproductive, PRODUCTIVITY_COLORS.unproductive)}
+    ${stat('Neutral', t.neutral, PRODUCTIVITY_COLORS.neutral)}
+    ${stat('Idle', t.idle, 'rgba(243,156,18,.55)')}`;
 }
 
 
@@ -148,7 +275,20 @@ function systemEventStyle(entry) {
     case 'system_start': return { color: SYSTEM_COLORS.start, label: 'Agent Started' };
     case 'system_shutdown': return { color: SYSTEM_COLORS.shutdown, label: 'Agent Stopped' };
     case 'unexpected_shutdown': return { color: SYSTEM_COLORS.shutdown, label: 'Unexpected Shutdown' };
+    case 'terminal_command': return { color: SYSTEM_COLORS.terminal, label: 'Terminal Command' };
     default: return { color: SYSTEM_COLORS.other, label: entry.event_type || 'Event' };
+  }
+}
+
+// Terminal commands arrive as a JSON blob; the lane shows the command itself
+// rather than the raw event_data.
+function systemEventDetail(entry) {
+  if (entry.event_type !== 'terminal_command') return entry.event_data || '';
+  try {
+    const data = JSON.parse(entry.event_data || '{}');
+    return data.command || entry.event_data || '';
+  } catch (e) {
+    return entry.event_data || '';
   }
 }
 
@@ -199,6 +339,8 @@ async function restoreSession() {
     fillMachineSelect();
     updateMachineStatus();
     await loadWatchlist();
+    await loadProductivity();
+    initReportDates();
     await loadTimeline();
   } catch (e) { /* logged out or offline - stay on the login page */ }
 }
@@ -219,6 +361,8 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       document.getElementById('timelineDate').value = localDateStr();
       await loadMachines();
       await loadWatchlist();
+      await loadProductivity();
+      initReportDates();
       loadTimeline();
     } else { alert(d.error || 'Invalid credentials'); }
   } catch (e2) { alert('Connection error'); }
@@ -424,14 +568,19 @@ function switchView(view) {
   currentView = view;
   document.getElementById('timelineView').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('ssView').classList.toggle('active', view === 'screenshots');
+  document.getElementById('reportsView').classList.toggle('active', view === 'reports');
   document.getElementById('machinesView').classList.toggle('active', view === 'machines');
   document.getElementById('settingsView').classList.toggle('active', view === 'settings');
   document.getElementById('detailPanel').style.display = view === 'timeline' ? 'block' : 'none';
   document.getElementById('appLegend').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('summaryCards').style.display = view === 'timeline' ? 'flex' : 'none';
+  document.getElementById('prodStrip').style.display = view === 'timeline' ? 'flex' : 'none';
   document.getElementById('tlHint').style.display = view === 'timeline' ? 'block' : 'none';
 
-  const tabs = { timeline: 'tabTimeline', screenshots: 'tabScreenshots', machines: 'tabMachines', settings: 'tabSettings' };
+  const tabs = {
+    timeline: 'tabTimeline', screenshots: 'tabScreenshots', reports: 'tabReports',
+    machines: 'tabMachines', settings: 'tabSettings'
+  };
   Object.entries(tabs).forEach(([name, id]) => {
     const el = document.getElementById(id);
     if (!el) return;
@@ -443,8 +592,9 @@ function switchView(view) {
 
   if (view === 'timeline') loadTimeline();
   if (view === 'screenshots') loadScreenshots();
+  if (view === 'reports') { if (!reportCache.attendance) loadReports(); else renderReport(); }
   if (view === 'machines') { renderMachines(); loadMachines(); }
-  if (view === 'settings') renderWatchlistEditor();
+  if (view === 'settings') { renderWatchlistEditor(); renderProductivityEditor(); }
 }
 
 function switchDetailTab(tab, el) {
@@ -541,6 +691,7 @@ function render() {
   computeAlerts();
   renderLegend();
   renderSummary();
+  renderProductivityStrip();
   renderTables();
   renderAlerts();
   buildLanes();
@@ -853,6 +1004,18 @@ function buildLanes() {
   data.apps.forEach(entry => addAppBlock(appLane.content, entry));
   container.appendChild(appLane.lane);
 
+  // Away time, right under the activity it interrupts - the same reading order
+  // as ManicTime's idle track.
+  const idleIntervals = computeIdleIntervals();
+  if (idleIntervals.length) {
+    const idleLane = makeLane('Idle / Away');
+    idleIntervals.forEach(iv => {
+      const el = addBlock(idleLane.content, 'idle-block', iv.start, iv.end, 'rgba(0,0,0,0)', {});
+      tip(el, () => `<div class="tt-app" style="color:#f39c12">Away</div><div class="tt-doc">${esc(iv.machine_name || 'Local')}</div><div class="tt-time">${new Date(iv.start).toLocaleTimeString()} - ${new Date(iv.end).toLocaleTimeString()} (${formatDur(Math.round((iv.end - iv.start) / 1000))})</div>`);
+    });
+    container.appendChild(idleLane.lane);
+  }
+
   const docLane = makeLane('Documents');
   data.files.forEach(entry => {
     const ts = new Date(entry.timestamp).getTime();
@@ -904,7 +1067,7 @@ function buildLanes() {
     const ts = new Date(entry.timestamp).getTime();
     const style = systemEventStyle(entry);
     const el = addBlock(sysLane.content, 'event-marker', ts, ts, style.color, { id: entry.id, noWidth: true });
-    tip(el, () => `<div class="tt-app" style="color:${style.color}">${esc(style.label)}</div><div class="tt-doc">${esc(entry.event_data || '')}</div><div class="tt-time">${new Date(ts).toLocaleTimeString()}</div>`);
+    tip(el, () => `<div class="tt-app" style="color:${style.color}">${esc(style.label)}</div><div class="tt-doc">${esc(systemEventDetail(entry))}</div><div class="tt-time">${new Date(ts).toLocaleTimeString()}</div>`);
     el.addEventListener('click', () => { if (dragMoved) return; selectElement(entry.id); });
   });
   container.appendChild(sysLane.lane);
@@ -917,12 +1080,15 @@ function addAppBlock(content, entry) {
   let end = new Date(entry.end_time).getTime();
   if (!isFinite(start)) return;
   if (!isFinite(end) || end <= start) end = start + (Number(entry.duration) || 1) * 1000;
-  const color = appColors[entry.process_name] || '#666';
+  const haystack = `${entry.process_name || ''} ${entry.window_title || ''}`;
+  const color = colorBy === 'productivity'
+    ? PRODUCTIVITY_COLORS[classifyActivity(haystack)]
+    : (appColors[entry.process_name] || '#666');
   const el = addBlock(content, 'block', start, end, color, { id: entry.id });
   el.id = `blk-${entry.id}`;
   el.dataset.id = entry.id;
   el.classList.toggle('dimmed', dimmed(entry));
-  if (matchDistracting(`${entry.process_name || ''} ${entry.window_title || ''}`)) el.classList.add('alert-block');
+  if (matchDistracting(haystack)) el.classList.add('alert-block');
   tip(el, () => `<div class="tt-app">${esc(entry.process_name)}</div><div class="tt-doc">${esc(entry.window_title || 'N/A')}</div><div class="tt-pc">PC: ${esc(entry.machine_name || 'Local')}</div><div class="tt-time">${new Date(start).toLocaleTimeString()} - ${new Date(end).toLocaleTimeString()} (${formatDur(entry.duration)})</div>`);
   el.addEventListener('click', () => { if (dragMoved) return; selectElement(entry.id); });
   el.addEventListener('dblclick', (e) => {
@@ -933,13 +1099,33 @@ function addAppBlock(content, entry) {
   return el;
 }
 
+function toggleColorBy() {
+  colorBy = colorBy === 'app' ? 'productivity' : 'app';
+  const btn = document.getElementById('colorByBtn');
+  if (btn) btn.textContent = colorBy === 'app' ? 'Color: App' : 'Color: Work';
+  if (view.start) render();
+}
+
 function renderLegend() {
+  const legend = document.getElementById('appLegend');
+
+  if (colorBy === 'productivity') {
+    const t = computeProductivityTotals();
+    const chip = (label, secs, color) =>
+      `<div class="legend-item"><div class="legend-color" style="background:${color}"></div>${esc(label)} <span style="color:#666;margin-left:5px;">${formatDur(secs)}</span></div>`;
+    legend.innerHTML =
+      chip('Productive', t.productive, PRODUCTIVITY_COLORS.productive) +
+      chip('Unproductive', t.unproductive, PRODUCTIVITY_COLORS.unproductive) +
+      chip('Neutral', t.neutral, PRODUCTIVITY_COLORS.neutral) +
+      chip('Idle', t.idle, 'rgba(243,156,18,.55)');
+    return;
+  }
+
   const totals = new Map();
   for (const e of data.apps) totals.set(e.process_name, (totals.get(e.process_name) || 0) + (Number(e.duration) || 0));
   const apps = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 20);
   apps.forEach(([a]) => getAppColor(a));
 
-  const legend = document.getElementById('appLegend');
   legend.innerHTML = apps.map(([name, secs]) =>
     `<div class="legend-item" data-app="${esc(name)}" title="${esc(name)} - ${formatDur(secs)} (click to focus)" style="cursor:pointer;${focusApp && focusApp !== name ? 'opacity:0.4;' : ''}${focusApp === name ? 'outline:1px solid #4a90d9;padding:2px 4px;' : ''}"><div class="legend-color" style="background:${appColors[name]}"></div>${esc(name)} <span style="color:#666;margin-left:5px;">${formatDur(secs)}</span></div>`
   ).join('');
@@ -1261,6 +1447,376 @@ async function purgeNow() {
 }
 
 // ---------------------------------------------------------------------------
+// Global search - one keyword across every lane the timeline renders
+// ---------------------------------------------------------------------------
+let searchRows = [];
+let searchSeq = 0;
+let searchTimer = 0;
+
+async function runSearch() {
+  const input = document.getElementById('globalSearch');
+  const box = document.getElementById('searchResults');
+  if (!input || !box) return;
+  const q = input.value.trim();
+  const seq = ++searchSeq;
+  if (q.length < 2) { box.classList.remove('open'); box.innerHTML = ''; searchRows = []; return; }
+
+  box.classList.add('open');
+  box.innerHTML = '<div class="search-empty">Searching&hellip;</div>';
+
+  let rows = [];
+  try {
+    // Deliberately unbounded: retention already caps the dataset, and a search
+    // that only covers the selected day is useless for finding last week's file.
+    rows = await api('/search', { q, machine_name: currentMachine, limit: 100 });
+  } catch (e) {
+    if (e && e.sessionExpired) return;
+    if (seq !== searchSeq) return;
+    box.innerHTML = `<div class="search-empty">Search failed: ${esc(e.message)}</div>`;
+    return;
+  }
+  if (seq !== searchSeq) return;
+  renderSearchResults(rows, q);
+}
+
+function renderSearchResults(rows, q) {
+  const box = document.getElementById('searchResults');
+  searchRows = Array.isArray(rows) ? rows : [];
+  if (!searchRows.length) {
+    box.innerHTML = `<div class="search-empty">No matches for &ldquo;${esc(q)}&rdquo;.</div>`;
+    return;
+  }
+  box.innerHTML =
+    `<div class="search-hint">${searchRows.length} match${searchRows.length === 1 ? '' : 'es'} &middot; click one to open it on the timeline</div>` +
+    searchRows.map((r, i) => `
+      <div class="search-item" onclick="jumpToSearchResult(${i})">
+        <span class="s-kind">${esc(r.kind)}</span>
+        <span class="s-name">${esc(r.name || '')}</span>
+        <span class="s-title">${esc(r.title || '')}</span>
+        <span class="s-time">${r.time ? new Date(r.time).toLocaleString() : ''}</span>
+      </div>`).join('');
+}
+
+// Jumps the timeline to the hit: switches day if needed, then zooms onto it.
+function jumpToSearchResult(i) {
+  const r = searchRows[i];
+  if (!r || !r.time) return;
+  document.getElementById('searchResults').classList.remove('open');
+
+  const d = new Date(r.time);
+  const local = localDateStr(d);
+  const dateInput = document.getElementById('timelineDate');
+  const dayChanged = dateInput.value !== local;
+  dateInput.value = local;
+
+  switchView('timeline');
+  const focus = () => {
+    const start = new Date(r.time).getTime();
+    let end = r.end ? new Date(r.end).getTime() : NaN;
+    if (!isFinite(end) || end <= start) end = start + (Number(r.duration) || 60) * 1000;
+    zoomToRange(start, end);
+  };
+  if (dayChanged) loadTimeline().then(focus).catch(() => {});
+  else focus();
+}
+
+// ---------------------------------------------------------------------------
+// Reports - aggregated over an arbitrary date range
+// ---------------------------------------------------------------------------
+let reportTab = 'attendance';
+let reportCache = {};
+
+function reportRange(days) {
+  const to = new Date();
+  const from = new Date(Date.now() - (days - 1) * 86400000);
+  document.getElementById('repFrom').value = localDateStr(from);
+  document.getElementById('repTo').value = localDateStr(to);
+  loadReports();
+}
+
+// Default the report to the last 7 days. Loading is deferred until the Reports
+// tab is actually opened - no point querying four endpoints at login.
+function initReportDates() {
+  const from = document.getElementById('repFrom');
+  const to = document.getElementById('repTo');
+  if (!from || !to || from.value || to.value) return;
+  from.value = localDateStr(new Date(Date.now() - 6 * 86400000));
+  to.value = localDateStr(new Date());
+}
+
+function switchReport(tab, el) {
+  reportTab = tab;
+  document.querySelectorAll('#reportTabs button').forEach(b => b.classList.remove('active'));
+  if (el) el.classList.add('active');
+  renderReport();
+}
+
+function reportParams() {
+  const from = document.getElementById('repFrom').value;
+  const to = document.getElementById('repTo').value;
+  if (!from || !to) return null;
+  return {
+    startDate: localDayRange(from).startDate,
+    endDate: localDayRange(to).endDate,
+    machine_name: currentMachine
+  };
+}
+
+async function loadReports() {
+  const status = document.getElementById('reportStatus');
+  const p = reportParams();
+  if (!p) { status.textContent = 'Pick a from / to date.'; return; }
+  status.textContent = 'Loading…';
+  try {
+    const [attendance, apps, titles, sites] = await Promise.all([
+      api('/reports/attendance', { ...p, tz: -new Date().getTimezoneOffset() }),
+      api('/reports/applications', p),
+      api('/reports/titles', p),
+      api('/reports/websites', p)
+    ]);
+    reportCache = { attendance, apps, titles, sites };
+    status.textContent = `${p.startDate.slice(0, 10)} → ${p.endDate.slice(0, 10)}${currentMachine ? ' · ' + currentMachine : ' · all machines'}`;
+    renderReport();
+  } catch (e) {
+    if (e && e.sessionExpired) return;
+    status.textContent = `Failed: ${e.message}`;
+  }
+}
+
+function renderReport() {
+  const body = document.getElementById('reportBody');
+  if (!body) return;
+  if (!reportCache.attendance) {
+    body.innerHTML = '<div class="report-empty">Choose a range and click <b>Run report</b>.</div>';
+    return;
+  }
+  switch (reportTab) {
+    case 'applications': body.innerHTML = reportApplicationsHtml(); break;
+    case 'websites': body.innerHTML = reportWebsitesHtml(); break;
+    case 'productivity': body.innerHTML = reportProductivityHtml(); break;
+    default: body.innerHTML = reportAttendanceHtml();
+  }
+}
+
+const shareBar = (seconds, max, color) => {
+  const w = max > 0 ? Math.max((seconds / max) * 100, 0.5) : 0;
+  return `<div class="row-bar"><div style="width:${w}%;background:${color}"></div></div>`;
+};
+
+function reportAttendanceHtml() {
+  const rows = reportCache.attendance || [];
+  if (!rows.length) return '<div class="report-empty">No activity recorded in this range.</div>';
+  const max = Math.max(...rows.map(r => Number(r.active_seconds) || 0));
+  return `<table class="report-table"><thead><tr>
+      <th>Date</th><th>Machine</th><th>First active</th><th>Last active</th>
+      <th class="num">Active</th><th class="num">Idle</th><th class="num">Overtime</th><th class="bar-cell">Active</th>
+    </tr></thead><tbody>${rows.map(r => {
+      const time = (iso) => iso ? new Date(iso).toLocaleTimeString() : '—';
+      return `<tr>
+        <td>${esc(r.date)}</td>
+        <td>${esc(r.machine_name || '—')}</td>
+        <td>${time(r.first_activity)}</td>
+        <td>${time(r.last_activity)}</td>
+        <td class="num">${formatDur(r.active_seconds)}</td>
+        <td class="num" style="color:#f39c12;">${formatDur(r.idle_seconds)}</td>
+        <td class="num" style="color:${r.overtime_seconds > 0 ? '#e67e22' : '#555'};">${formatDur(r.overtime_seconds)}</td>
+        <td class="bar-cell">${shareBar(r.active_seconds, max, '#4a90d9')}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function reportApplicationsHtml() {
+  const rows = reportCache.apps || [];
+  if (!rows.length) return '<div class="report-empty">No application activity recorded in this range.</div>';
+  const max = Number(rows[0].total_duration) || 0;
+  const grand = rows.reduce((s, r) => s + (Number(r.total_duration) || 0), 0);
+  return `<table class="report-table"><thead><tr>
+      <th>Application</th><th class="num">Time</th><th class="num">Share</th>
+      <th class="num">Sessions</th><th class="num">Days</th><th class="bar-cell">Usage</th>
+    </tr></thead><tbody>${rows.slice(0, 300).map(r => {
+      const secs = Number(r.total_duration) || 0;
+      const share = grand > 0 ? ((secs / grand) * 100) : 0;
+      const color = appColors[r.process_name] || (getAppColor(r.process_name), appColors[r.process_name]);
+      return `<tr>
+        <td><span class="color-dot" style="display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:8px;background:${color}"></span>${esc(r.process_name || '—')}</td>
+        <td class="num">${formatDur(secs)}</td>
+        <td class="num">${share.toFixed(1)}%</td>
+        <td class="num">${r.sessions || 0}</td>
+        <td class="num">${r.active_days || 0}</td>
+        <td class="bar-cell">${shareBar(secs, max, color)}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+function reportWebsitesHtml() {
+  const rows = reportCache.sites || [];
+  if (!rows.length) return '<div class="report-empty">No website activity recorded in this range.</div>';
+  const max = Number(rows[0].total_duration) || 0;
+  const grand = rows.reduce((s, r) => s + (Number(r.total_duration) || 0), 0);
+  return `<table class="report-table"><thead><tr>
+      <th>Site</th><th>Title</th><th class="num">Visits</th><th class="num">Time</th>
+      <th class="num">Share</th><th class="bar-cell">Usage</th>
+    </tr></thead><tbody>${rows.slice(0, 300).map(r => {
+      const secs = Number(r.total_duration) || 0;
+      const share = grand > 0 ? ((secs / grand) * 100) : 0;
+      const color = BROWSER_COLORS[String(r.browser || '').toLowerCase()] || '#666';
+      return `<tr>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.url || '')}</td>
+        <td style="max-width:320px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#888;">${esc(r.title || '')}</td>
+        <td class="num">${r.visits || 0}</td>
+        <td class="num">${formatDur(secs)}</td>
+        <td class="num">${share.toFixed(1)}%</td>
+        <td class="bar-cell">${shareBar(secs, max, color)}</td>
+      </tr>`;
+    }).join('')}</tbody></table>`;
+}
+
+// Totals come from window-title rows only. Website time is already inside the
+// browser's application time, so adding both would double-count every tab.
+function reportProductivityHtml() {
+  const titles = reportCache.titles || [];
+  if (!titles.length) return '<div class="report-empty">No application activity recorded in this range.</div>';
+
+  const totals = { productive: 0, unproductive: 0, neutral: 0 };
+  const rows = titles.map(t => {
+    const cat = classifyActivity(`${t.process_name || ''} ${t.window_title || ''}`);
+    const secs = Number(t.total_duration) || 0;
+    totals[cat] += secs;
+    return { name: t.process_name, title: t.window_title, cat, secs, sessions: t.sessions || 0 };
+  }).sort((a, b) => b.secs - a.secs);
+
+  const grand = totals.productive + totals.unproductive + totals.neutral;
+  const pctOf = (v) => grand > 0 ? (v / grand) * 100 : 0;
+  const max = rows.length ? rows[0].secs : 0;
+  const badge = (cat) => `<span class="cat-badge cat-${cat}">${cat}</span>`;
+
+  return `
+    <div class="rep-summary">
+      <div class="prod-bar" style="max-width:340px;">
+        <div class="prod-seg" style="width:${pctOf(totals.productive)}%;background:${PRODUCTIVITY_COLORS.productive}"></div>
+        <div class="prod-seg" style="width:${pctOf(totals.unproductive)}%;background:${PRODUCTIVITY_COLORS.unproductive}"></div>
+        <div class="prod-seg" style="width:${pctOf(totals.neutral)}%;background:${PRODUCTIVITY_COLORS.neutral}"></div>
+      </div>
+      <div class="prod-stat"><span class="prod-dot" style="background:${PRODUCTIVITY_COLORS.productive}"></span><span class="p-val">${formatDur(totals.productive)}</span><span class="p-name">Productive</span><span class="p-pct">${pctOf(totals.productive).toFixed(0)}%</span></div>
+      <div class="prod-stat"><span class="prod-dot" style="background:${PRODUCTIVITY_COLORS.unproductive}"></span><span class="p-val">${formatDur(totals.unproductive)}</span><span class="p-name">Unproductive</span><span class="p-pct">${pctOf(totals.unproductive).toFixed(0)}%</span></div>
+      <div class="prod-stat"><span class="prod-dot" style="background:${PRODUCTIVITY_COLORS.neutral}"></span><span class="p-val">${formatDur(totals.neutral)}</span><span class="p-name">Neutral</span><span class="p-pct">${pctOf(totals.neutral).toFixed(0)}%</span></div>
+    </div>
+    <table class="report-table"><thead><tr>
+      <th style="width:110px;">Category</th><th>Application</th><th>Title</th>
+      <th class="num">Time</th><th class="num">Sessions</th><th class="bar-cell">Usage</th>
+    </tr></thead><tbody>${rows.slice(0, 300).map(r => `<tr>
+      <td>${badge(r.cat)}</td>
+      <td>${esc(r.name || '—')}</td>
+      <td style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#888;">${esc(r.title || '')}</td>
+      <td class="num">${formatDur(r.secs)}</td>
+      <td class="num">${r.sessions}</td>
+      <td class="bar-cell">${shareBar(r.secs, max, PRODUCTIVITY_COLORS[r.cat])}</td>
+    </tr>`).join('')}</tbody></table>`;
+}
+
+// ---------------------------------------------------------------------------
+// Settings - productivity category editor
+// ---------------------------------------------------------------------------
+function renderProductivityEditor() {
+  const p = document.getElementById('prodProductive');
+  const u = document.getElementById('prodUnproductive');
+  if (p) p.value = productivity.productive.join(', ');
+  if (u) u.value = productivity.unproductive.join(', ');
+}
+
+function readKeywordList(value) {
+  return [...new Set(String(value || '').split(/[,\n]/).map(s => s.trim().toLowerCase()).filter(Boolean))];
+}
+
+function setProductivityStatus(message, isError) {
+  const el = document.getElementById('prodStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = `watchlist-status${isError ? ' error' : ''}`;
+}
+
+async function saveProductivity() {
+  const body = {
+    productive: readKeywordList(document.getElementById('prodProductive').value),
+    unproductive: readKeywordList(document.getElementById('prodUnproductive').value)
+  };
+  setProductivityStatus('Saving...', false);
+  try {
+    const r = await fetch(`${API}/settings/productivity`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({ productivity: body })
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    productivity = out.productivity;
+    renderProductivityEditor();
+    if (view.start) render();
+    setProductivityStatus(`Saved — ${body.productive.length} productive / ${body.unproductive.length} unproductive keywords.`, false);
+  } catch (e) {
+    setProductivityStatus(`Save failed: ${e.message}`, true);
+  }
+}
+
+async function resetProductivity() {
+  if (!confirm('Restore the default productivity keywords? Your custom lists will be removed.')) return;
+  setProductivityStatus('Restoring...', false);
+  try {
+    const r = await fetch(`${API}/settings/productivity`, {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    productivity = {
+      productive: [...DEFAULT_PRODUCTIVITY.productive],
+      unproductive: [...DEFAULT_PRODUCTIVITY.unproductive]
+    };
+    renderProductivityEditor();
+    if (view.start) render();
+    setProductivityStatus('Default productivity keywords restored.', false);
+  } catch (e) {
+    setProductivityStatus(`Restore failed: ${e.message}`, true);
+  }
+}
+
+async function loadProductivity() {
+  try {
+    const out = await api('/settings/productivity');
+    productivity = out?.productivity && typeof out.productivity === 'object'
+      ? {
+          productive: [...(out.productivity.productive || [])],
+          unproductive: [...(out.productivity.unproductive || [])]
+        }
+      : { productive: [...DEFAULT_PRODUCTIVITY.productive], unproductive: [...DEFAULT_PRODUCTIVITY.unproductive] };
+  } catch (e) {
+    if (e && e.sessionExpired) throw e;
+    console.error('Failed to load productivity rules:', e);
+  }
+  if (view.start) render();
+  renderProductivityEditor();
+}
+
+function initSearch() {
+  const input = document.getElementById('globalSearch');
+  if (!input) return;
+  input.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(runSearch, 280);
+  });
+  input.addEventListener('focus', () => {
+    if (input.value.trim().length >= 2) runSearch();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { document.getElementById('searchResults').classList.remove('open'); input.blur(); }
+    else if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.global-search')) document.getElementById('searchResults').classList.remove('open');
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Boot
 // ---------------------------------------------------------------------------
 function startAutoRefresh() {
@@ -1279,5 +1835,6 @@ function startAutoRefresh() {
 }
 
 initTimelineInteraction();
+initSearch();
 startAutoRefresh();
 restoreSession();

@@ -78,6 +78,91 @@ function dayRange(dateStr) {
   return [day, end];
 }
 
+// Turns raw application rows + idle_start/idle_end events into per-local-day
+// attendance rows. tzOffsetMinutes is the viewer's UTC offset, so a "day" means
+// their day rather than the server's. Overtime is activity outside [workStart,
+// workEnd], minutes from local midnight.
+//
+// Idle is reconstructed from the pairs the agent already sends: idle_start
+// carries how long the user had already been idle, so the interval opens at
+// timestamp - idleMs rather than at the event itself.
+function buildAttendance(apps, events, { tzOffsetMinutes = 0, workStart = 540, workEnd = 1020 } = {}) {
+  const offset = (Number(tzOffsetMinutes) || 0) * 60000;
+  const dayOf = (ms) => new Date(ms + offset).toISOString().slice(0, 10);
+  const buckets = new Map();
+  const bucket = (day, machine) => {
+    const key = `${day}|${machine || 'all'}`;
+    let b = buckets.get(key);
+    if (!b) {
+      b = { date: day, machine_name: machine || '', active_seconds: 0, idle_seconds: 0,
+        first_activity: null, last_activity: null, sessions: 0, overtime_seconds: 0 };
+      buckets.set(key, b);
+    }
+    return b;
+  };
+
+  for (const a of apps || []) {
+    const startMs = new Date(a.start_time).getTime();
+    if (!isFinite(startMs)) continue;
+    const dur = Number(a.duration) || 0;
+    const parsedEnd = new Date(a.end_time).getTime();
+    const endMs = isFinite(parsedEnd) ? parsedEnd : startMs + dur * 1000;
+    const b = bucket(dayOf(startMs), a.machine_name);
+    b.active_seconds += dur;
+    b.sessions += 1;
+    if (!b.first_activity || a.start_time < b.first_activity) b.first_activity = a.start_time;
+    const endIso = new Date(endMs).toISOString();
+    if (!b.last_activity || endIso > b.last_activity) b.last_activity = endIso;
+  }
+
+  const open = new Map();
+  for (const e of events || []) {
+    const ts = new Date(e.timestamp).getTime();
+    if (!isFinite(ts)) continue;
+    const machine = e.machine_name || '';
+    if (e.event_type === 'idle_start') {
+      let startedAt = ts;
+      try {
+        const idleMs = Number(JSON.parse(e.event_data || '{}').idleMs);
+        if (isFinite(idleMs) && idleMs > 0) startedAt = ts - idleMs;
+      } catch (err) { /* event_data may be absent */ }
+      const prev = open.get(machine);
+      if (!prev || startedAt < prev) open.set(machine, startedAt);
+    } else {
+      const startedAt = open.get(machine);
+      open.delete(machine);
+      if (startedAt == null || ts <= startedAt) continue;
+      bucket(dayOf(startedAt), machine).idle_seconds += Math.round((ts - startedAt) / 1000);
+    }
+  }
+  // An idle_start with no matching idle_end yet: count to the end of the range.
+  const rangeEndMs = Date.now();
+  for (const [machine, startedAt] of open) {
+    if (rangeEndMs > startedAt) {
+      bucket(dayOf(startedAt), machine).idle_seconds += Math.round((rangeEndMs - startedAt) / 1000);
+    }
+  }
+
+  const ws = Number(workStart);
+  const we = Number(workEnd);
+  for (const row of buckets.values()) {
+    if (isFinite(ws) && isFinite(we) && row.first_activity && row.last_activity) {
+      const dayStart = new Date(`${row.date}T00:00:00.000Z`).getTime() - offset;
+      const first = new Date(row.first_activity).getTime();
+      const last = new Date(row.last_activity).getTime();
+      const openStart = dayStart + ws * 60000;
+      const openEnd = dayStart + we * 60000;
+      const early = first < openStart ? Math.min(last, openStart) - first : 0;
+      const late = last > openEnd ? last - Math.max(first, openEnd) : 0;
+      row.overtime_seconds = Math.max(0, Math.round(early / 1000)) + Math.max(0, Math.round(late / 1000));
+    }
+  }
+
+  const rows = [...buckets.values()];
+  rows.sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.machine_name).localeCompare(String(b.machine_name)));
+  return rows;
+}
+
 // Validates + normalises one agent event before insert.
 // columnsOf(table) returns the writable column list, or null to accept every
 // identifier-shaped field (document stores).
@@ -112,5 +197,6 @@ module.exports = {
   dateClauseSql,
   dateMatchMongo,
   dayRange,
+  buildAttendance,
   sanitizeEvent
 };

@@ -409,6 +409,147 @@ function create(cfg, shared) {
       return { machine: name, rows, staleScreenshots };
     },
 
+    // --- Phase 1: search, reports -----------------------------------------
+
+    // One keyword across every lane the timeline renders. Rows come back in the
+    // same normalised shape as the sqlite backend so the client is agnostic.
+    async search({ q, startDate, endDate, machineName, limit = 100 } = {}) {
+      const term = String(q || '').trim().slice(0, 200);
+      if (!term) return [];
+      const rx = new RegExp(shared.escapeRegex(term), 'i');
+      const lim = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 500);
+      const out = [];
+
+      const machineMatch = (legacy) => shared.machineMatchMongo(machineName, 'user_name', { legacy });
+
+      const run = async (collection, dateField, clause, map) => {
+        const base = [shared.dateMatchMongo(dateField, startDate, endDate), clause];
+        const fast = machineMatch(false);
+        let docs = await col(collection)
+          .find({ $and: fast ? [...base, fast] : base })
+          .sort({ [dateField]: -1 }).limit(lim).toArray();
+        if (!docs.length && machineName) {
+          const legacyMatch = machineMatch(true);
+          if (legacyMatch) {
+            docs = await col(collection)
+              .find({ $and: [...base, legacyMatch] })
+              .sort({ [dateField]: -1 }).limit(lim).toArray();
+          }
+        }
+        return docs.map(map);
+      };
+
+      out.push(...await run('application_usage', 'start_time',
+        { $or: [{ process_name: rx }, { window_title: rx }] },
+        (r) => ({ kind: 'application', id: r.id, name: r.process_name, title: r.window_title,
+          time: r.start_time, end: r.end_time, duration: r.duration, machine_name: r.machine_name })));
+
+      out.push(...await run('website_visits', 'visit_time',
+        { $or: [{ url: rx }, { title: rx }] },
+        (r) => ({ kind: 'website', id: r.id, name: r.url, title: r.title,
+          time: r.visit_time, end: null, duration: r.duration, machine_name: r.machine_name })));
+
+      out.push(...await run('file_activities', 'timestamp',
+        { file_path: rx },
+        (r) => ({ kind: 'file', id: r.id, name: r.activity_type, title: r.file_path,
+          time: r.timestamp, end: null, duration: null, machine_name: r.machine_name })));
+
+      out.push(...await run('system_events', 'timestamp',
+        { $or: [{ event_type: rx }, { event_data: rx }] },
+        (r) => ({ kind: 'system', id: r.id, name: r.event_type, title: r.event_data,
+          time: r.timestamp, end: null, duration: null, machine_name: r.machine_name })));
+
+      out.sort((a, b) => String(b.time || '').localeCompare(String(a.time || '')));
+      return out.slice(0, lim);
+    },
+
+    async reportApplications({ startDate, endDate, machineName, limit = 1000 } = {}) {
+      const lim = Math.min(Math.max(parseInt(limit, 10) || 1000, 1), 5000);
+      const run = (legacy) => col('application_usage').aggregate([
+        { $match: matchFilter({ dateField: 'start_time', startDate, endDate, machineName, legacyMachine: legacy }) },
+        { $group: {
+          _id: '$process_name',
+          total_duration: { $sum: { $ifNull: ['$duration', 0] } },
+          sessions: { $sum: 1 },
+          days: { $addToSet: { $substrCP: ['$start_time', 0, 10] } },
+          first_seen: { $min: '$start_time' },
+          last_seen: { $max: { $ifNull: ['$end_time', '$start_time'] } }
+        } },
+        { $sort: { total_duration: -1 } },
+        { $limit: lim },
+        { $project: { _id: 0, process_name: '$_id', total_duration: 1, sessions: 1,
+          active_days: { $size: '$days' }, first_seen: 1, last_seen: 1 } }
+      ]).toArray();
+
+      let rows = await run(false);
+      if (!rows.length && machineName) rows = await run(true);
+      return rows;
+    },
+
+    async reportWebsites({ startDate, endDate, machineName, limit = 1000 } = {}) {
+      const lim = Math.min(Math.max(parseInt(limit, 10) || 1000, 1), 5000);
+      const run = (legacy) => col('website_visits').aggregate([
+        { $match: matchFilter({ dateField: 'visit_time', startDate, endDate, machineName, legacyMachine: legacy }) },
+        { $group: {
+          _id: '$url',
+          title: { $max: '$title' },
+          browser: { $max: '$browser' },
+          visits: { $sum: 1 },
+          total_duration: { $sum: { $ifNull: ['$duration', 0] } }
+        } },
+        { $sort: { visits: -1 } },
+        { $limit: lim },
+        { $project: { _id: 0, url: '$_id', title: 1, browser: 1, visits: 1, total_duration: 1 } }
+      ]).toArray();
+
+      let rows = await run(false);
+      if (!rows.length && machineName) rows = await run(true);
+      return rows;
+    },
+
+    async reportTitles({ startDate, endDate, machineName, limit = 5000 } = {}) {
+      const lim = Math.min(Math.max(parseInt(limit, 10) || 5000, 1), 20000);
+      const run = (legacy) => col('application_usage').aggregate([
+        { $match: matchFilter({ dateField: 'start_time', startDate, endDate, machineName, legacyMachine: legacy }) },
+        { $group: {
+          _id: { process_name: '$process_name', window_title: '$window_title' },
+          total_duration: { $sum: { $ifNull: ['$duration', 0] } },
+          sessions: { $sum: 1 }
+        } },
+        { $sort: { total_duration: -1 } },
+        { $limit: lim },
+        { $project: { _id: 0, process_name: '$_id.process_name', window_title: '$_id.window_title',
+          total_duration: 1, sessions: 1 } }
+      ]).toArray();
+
+      let rows = await run(false);
+      if (!rows.length && machineName) rows = await run(true);
+      return rows;
+    },
+
+    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workStart, workEnd } = {}) {
+      const loadApps = (legacy) => col('application_usage')
+        .find(matchFilter({ dateField: 'start_time', startDate, endDate, machineName, legacyMachine: legacy }))
+        .project({ start_time: 1, end_time: 1, duration: 1, machine_name: 1 })
+        .sort({ start_time: 1 }).limit(100000).toArray();
+      let apps = await loadApps(false);
+      if (!apps.length && machineName) apps = await loadApps(true);
+
+      const loadEvents = (legacy) => col('system_events')
+        .find({
+          $and: [
+            matchFilter({ dateField: 'timestamp', startDate, endDate, machineName, legacyMachine: legacy }),
+            { event_type: { $in: ['idle_start', 'idle_end'] } }
+          ]
+        })
+        .project({ event_type: 1, event_data: 1, timestamp: 1, machine_name: 1 })
+        .sort({ timestamp: 1 }).limit(100000).toArray();
+      let events = await loadEvents(false);
+      if (!events.length && machineName) events = await loadEvents(true);
+
+      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workStart, workEnd });
+    },
+
     async appendAudit(entry) {
       try {
         await col('audit_log').insertOne({ ...entry, ts: entry.ts || new Date().toISOString() });

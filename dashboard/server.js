@@ -84,6 +84,34 @@ function validateWatchlist(raw) {
   return clean;
 }
 
+// A productivity config is { productive: string[], unproductive: string[] } -
+// keyword lists matched (case-insensitively) against the same
+// "process name + window title" haystack the timeline colours by. Anything that
+// matches neither list is neutral, so the defaults never mislabel work as
+// unproductive.
+function validateProductivity(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(new Error('productivity must be an object'), { status: 400 });
+  }
+  const cleanList = (value, field) => {
+    if (value == null) return [];
+    if (!Array.isArray(value)) throw Object.assign(new Error(`${field} must be an array`), { status: 400 });
+    if (value.length > 200) throw Object.assign(new Error(`${field} is limited to 200 keywords`), { status: 400 });
+    const out = [];
+    for (const rawTerm of value) {
+      const term = String(rawTerm ?? '').trim().toLowerCase();
+      if (!term) continue;
+      if (term.length > 60) throw Object.assign(new Error(`keyword too long: ${term.slice(0, 60)}...`), { status: 400 });
+      out.push(term);
+    }
+    return [...new Set(out)];
+  };
+  return {
+    productive: cleanList(raw.productive, 'productive'),
+    unproductive: cleanList(raw.unproductive, 'unproductive')
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Audit log (append-only trail of privileged actions)
 // ---------------------------------------------------------------------------
@@ -97,7 +125,6 @@ async function audit(action, detail = {}, req = null) {
   };
   if (db) return db.appendAudit(entry);
   try {
-    const fs = require('fs');
     fs.appendFileSync(CFG.database.auditPath, JSON.stringify(entry) + '\n');
   } catch (e) { /* never break a request because of auditing */ }
 }
@@ -433,7 +460,6 @@ app.post('/api/screenshots/capture', apiLimiter, authenticate, h(async (req, res
     exec(`powershell -NoProfile -Command "${ps}"`, { timeout: 15000 }, () => resolve());
   });
 
-  const fs = require('fs');
   if (!fs.existsSync(tmpFile)) return res.status(500).json({ error: 'Screenshot failed' });
   try {
     const buf = fs.readFileSync(tmpFile);
@@ -559,6 +585,74 @@ app.delete('/api/settings/watchlist', apiLimiter, authenticate, h(async (req, re
   writeSettings(settings);
   await audit('reset_watchlist', { by: req.user.username }, req);
   res.json({ success: true, watchlist: null });
+}));
+
+// ---------------------------------------------------------------------------
+// Settings - productivity categories (ManicTime-style work / not-work split)
+// ---------------------------------------------------------------------------
+app.get('/api/settings/productivity', apiLimiter, authenticate, h(async (req, res) => {
+  const saved = readSettings().productivity;
+  res.json({ productivity: saved && typeof saved === 'object' ? saved : null });
+}));
+
+app.put('/api/settings/productivity', apiLimiter, authenticate, h(async (req, res) => {
+  const productivity = validateProductivity(req.body?.productivity);
+  const settings = readSettings();
+  settings.productivity = productivity;
+  writeSettings(settings);
+  await audit('update_productivity', {
+    by: req.user.username,
+    productive: productivity.productive.length,
+    unproductive: productivity.unproductive.length
+  }, req);
+  res.json({ success: true, productivity });
+}));
+
+app.delete('/api/settings/productivity', apiLimiter, authenticate, h(async (req, res) => {
+  const settings = readSettings();
+  delete settings.productivity;
+  writeSettings(settings);
+  await audit('reset_productivity', { by: req.user.username }, req);
+  res.json({ success: true, productivity: null });
+}));
+
+// ---------------------------------------------------------------------------
+// Search - one keyword across every lane the timeline renders
+// ---------------------------------------------------------------------------
+app.get('/api/search', apiLimiter, authenticate, h(async (req, res) => {
+  const { q, startDate, endDate, machine_name, limit } = req.query;
+  if (!q || !String(q).trim()) throw Object.assign(new Error('q is required'), { status: 400 });
+  res.json(await db.search({
+    q, startDate, endDate, machineName: machine_name, limit
+  }));
+}));
+
+// ---------------------------------------------------------------------------
+// Reports - aggregated over an arbitrary date range (not just one day)
+// ---------------------------------------------------------------------------
+app.get('/api/reports/applications', apiLimiter, authenticate, h(async (req, res) => {
+  const { startDate, endDate, machine_name, limit } = req.query;
+  res.json(await db.reportApplications({ startDate, endDate, machineName: machine_name, limit }));
+}));
+
+app.get('/api/reports/titles', apiLimiter, authenticate, h(async (req, res) => {
+  const { startDate, endDate, machine_name, limit } = req.query;
+  res.json(await db.reportTitles({ startDate, endDate, machineName: machine_name, limit }));
+}));
+
+app.get('/api/reports/websites', apiLimiter, authenticate, h(async (req, res) => {
+  const { startDate, endDate, machine_name, limit } = req.query;
+  res.json(await db.reportWebsites({ startDate, endDate, machineName: machine_name, limit }));
+}));
+
+app.get('/api/reports/attendance', apiLimiter, authenticate, h(async (req, res) => {
+  const { startDate, endDate, machine_name, tz, workStart, workEnd } = req.query;
+  res.json(await db.reportAttendance({
+    startDate, endDate, machineName: machine_name,
+    tzOffsetMinutes: tz,
+    workStart: workStart != null ? Number(workStart) : undefined,
+    workEnd: workEnd != null ? Number(workEnd) : undefined
+  }));
 }));
 
 // ---------------------------------------------------------------------------

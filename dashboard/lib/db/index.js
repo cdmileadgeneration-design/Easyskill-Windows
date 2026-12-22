@@ -12,9 +12,11 @@ const {
   escapeRegex,
   machineClauseSql,
   machineMatchMongo,
+  machineVariants,
   dateClauseSql,
   dateMatchMongo,
   dayRange,
+  buildAttendance,
   sanitizeEvent
 } = require('./shared');
 
@@ -24,9 +26,11 @@ const shared = {
   escapeRegex,
   machineClauseSql,
   machineMatchMongo,
+  machineVariants,
   dateClauseSql,
   dateMatchMongo,
   dayRange,
+  buildAttendance,
   sanitizeEvent
 };
 
