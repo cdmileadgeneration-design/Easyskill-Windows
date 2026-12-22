@@ -90,6 +90,10 @@ let productivity = {
 };
 let colorBy = 'app';   // 'app' per-process colours | 'productivity' work/not-work
 
+// Per-PC schedule from /api/settings/work-hours: { default, machines } or null
+// when nothing has been customised yet (the report then uses its own default).
+let workHours = null;
+
 function classifyActivity(haystack) {
   const h = String(haystack || '').toLowerCase();
   if (!h) return 'neutral';
@@ -340,6 +344,7 @@ async function restoreSession() {
     updateMachineStatus();
     await loadWatchlist();
     await loadProductivity();
+    await loadWorkHours();
     initReportDates();
     await loadTimeline();
   } catch (e) { /* logged out or offline - stay on the login page */ }
@@ -362,6 +367,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       await loadMachines();
       await loadWatchlist();
       await loadProductivity();
+      await loadWorkHours();
       initReportDates();
       loadTimeline();
     } else { alert(d.error || 'Invalid credentials'); }
@@ -594,7 +600,7 @@ function switchView(view) {
   if (view === 'screenshots') loadScreenshots();
   if (view === 'reports') { if (!reportCache.attendance) loadReports(); else renderReport(); }
   if (view === 'machines') { renderMachines(); loadMachines(); }
-  if (view === 'settings') { renderWatchlistEditor(); renderProductivityEditor(); }
+  if (view === 'settings') { renderWatchlistEditor(); renderProductivityEditor(); renderWorkHoursEditor(); }
 }
 
 function switchDetailTab(tab, el) {
@@ -1607,19 +1613,35 @@ function reportAttendanceHtml() {
   const rows = reportCache.attendance || [];
   if (!rows.length) return '<div class="report-empty">No activity recorded in this range.</div>';
   const max = Math.max(...rows.map(r => Number(r.active_seconds) || 0));
+  const time = (iso) => iso ? new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '—';
+  // Late start / early leave are already grace-adjusted by the server, so a
+  // blank cell means the employee stayed inside their own scheduled hours.
+  const lateEarly = (r) => {
+    const late = Number(r.late_start_seconds) || 0;
+    const early = Number(r.early_leave_seconds) || 0;
+    if (!late && !early) return '<span style="color:#555;">—</span>';
+    const bits = [];
+    if (late) bits.push(`<span style="color:#e67e22;">${formatDur(late)} late</span>`);
+    if (early) bits.push(`<span style="color:#e67e22;">${formatDur(early)} early</span>`);
+    return bits.join('<span style="color:#555;"> · </span>');
+  };
   return `<table class="report-table"><thead><tr>
-      <th>Date</th><th>Machine</th><th>First active</th><th>Last active</th>
-      <th class="num">Active</th><th class="num">Idle</th><th class="num">Overtime</th><th class="bar-cell">Active</th>
+      <th>Date</th><th>Machine</th><th>First active</th><th>Last active</th><th>Schedule</th>
+      <th class="num">Active</th><th class="num">Idle</th><th>Late / early</th>
+      <th class="num">Overtime</th><th class="bar-cell">Active</th>
     </tr></thead><tbody>${rows.map(r => {
-      const time = (iso) => iso ? new Date(iso).toLocaleTimeString() : '—';
+      const ot = Number(r.overtime_seconds) || 0;
+      const schedule = r.work_start && r.work_end ? `${esc(r.work_start)}–${esc(r.work_end)}` : '—';
       return `<tr>
         <td>${esc(r.date)}</td>
         <td>${esc(r.machine_name || '—')}</td>
         <td>${time(r.first_activity)}</td>
         <td>${time(r.last_activity)}</td>
+        <td style="color:#999;">${schedule}</td>
         <td class="num">${formatDur(r.active_seconds)}</td>
         <td class="num" style="color:#f39c12;">${formatDur(r.idle_seconds)}</td>
-        <td class="num" style="color:${r.overtime_seconds > 0 ? '#e67e22' : '#555'};">${formatDur(r.overtime_seconds)}</td>
+        <td style="font-size:11px;">${lateEarly(r)}</td>
+        <td class="num" style="color:${ot > 0 ? '#e67e22' : '#555'};">${formatDur(ot)}</td>
         <td class="bar-cell">${shareBar(r.active_seconds, max, '#4a90d9')}</td>
       </tr>`;
     }).join('')}</tbody></table>`;
@@ -1795,6 +1817,130 @@ async function loadProductivity() {
   }
   if (view.start) render();
   renderProductivityEditor();
+}
+
+// ---------------------------------------------------------------------------
+// Settings - per-PC working hours and overtime editor
+// ---------------------------------------------------------------------------
+const DEFAULT_WORK_HOURS_UI = { start: '09:00', end: '17:00', grace: 0 };
+
+// Every known PC, including ones that have never overridden anything, so a
+// machine always shows up as a row you can type into.
+function workHourPcs() {
+  const names = new Set(Object.keys((workHours && workHours.machines) || {}));
+  for (const m of machines || []) {
+    const n = String(m.machine_name || '').trim();
+    if (n) names.add(n);
+  }
+  return [...names].sort((a, b) => String(a).localeCompare(String(b)));
+}
+
+function setWhStatus(message, isError) {
+  const el = document.getElementById('whStatus');
+  if (!el) return;
+  el.textContent = message || '';
+  el.className = `watchlist-status${isError ? ' error' : ''}`;
+}
+
+function renderWorkHoursEditor() {
+  const def = (workHours && workHours.default) || DEFAULT_WORK_HOURS_UI;
+  const set = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
+  set('whDefaultStart', def.start || DEFAULT_WORK_HOURS_UI.start);
+  set('whDefaultEnd', def.end || DEFAULT_WORK_HOURS_UI.end);
+  set('whDefaultGrace', Number(def.grace) || 0);
+
+  const host = document.getElementById('workHoursRows');
+  if (!host) return;
+  const saved = (workHours && workHours.machines) || {};
+  const pcs = workHourPcs();
+  if (!pcs.length) {
+    host.innerHTML = '<div class="report-empty" style="padding:14px 0;">No PCs have reported yet — the default row above already applies to everyone.</div>';
+    return;
+  }
+  host.innerHTML = pcs.map(pc => {
+    const own = saved[pc];
+    const on = !!own;
+    const src = own || DEFAULT_WORK_HOURS_UI;
+    return `<div class="wh-row" data-pc="${esc(pc)}">
+      <span class="wh-label" title="${esc(pc)}">${esc(pc)}</span>
+      <input type="time" class="wh-start" step="60" value="${esc(src.start || '09:00')}" ${on ? '' : 'disabled'} aria-label="${esc(pc)} start">
+      <input type="time" class="wh-end" step="60" value="${esc(src.end || '17:00')}" ${on ? '' : 'disabled'} aria-label="${esc(pc)} end">
+      <input type="number" class="wh-grace" min="0" max="600" step="5" value="${Number(src.grace) || 0}" ${on ? '' : 'disabled'} aria-label="${esc(pc)} grace">
+      <label class="wh-check"><input type="checkbox" class="wh-own" ${on ? 'checked' : ''} onchange="toggleWorkHourOverride(this)"> own hours</label>
+    </div>`;
+  }).join('');
+}
+
+function toggleWorkHourOverride(cb) {
+  const row = cb.closest('.wh-row');
+  if (!row) return;
+  row.querySelectorAll('input.wh-start, input.wh-end, input.wh-grace')
+    .forEach(input => { input.disabled = !cb.checked; });
+}
+
+async function saveWorkHours() {
+  const start = (document.getElementById('whDefaultStart') || {}).value;
+  const end = (document.getElementById('whDefaultEnd') || {}).value;
+  const grace = Number((document.getElementById('whDefaultGrace') || {}).value) || 0;
+  const payload = { default: { start, end, grace }, machines: {} };
+  document.querySelectorAll('#workHoursRows .wh-row').forEach(row => {
+    const own = row.querySelector('.wh-own');
+    if (!own || !own.checked) return;
+    payload.machines[row.dataset.pc] = {
+      start: row.querySelector('.wh-start').value,
+      end: row.querySelector('.wh-end').value,
+      grace: Number(row.querySelector('.wh-grace').value) || 0
+    };
+  });
+
+  setWhStatus('Saving...', false);
+  try {
+    const r = await fetch(`${API}/settings/work-hours`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+      body: JSON.stringify({ workHours: payload })
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    workHours = out.workHours;
+    renderWorkHoursEditor();
+    // Overtime is derived from the schedule, so any open report is stale now.
+    if (view === 'reports' && reportParams()) loadReports();
+    const n = Object.keys((workHours && workHours.machines) || {}).length;
+    setWhStatus(`Saved — default ${payload.default.start}–${payload.default.end}, ${n} PC${n === 1 ? '' : 's'} on their own hours.`, false);
+  } catch (e) {
+    setWhStatus(`Save failed: ${e.message}`, true);
+  }
+}
+
+async function resetWorkHours() {
+  if (!confirm('Remove every custom schedule and go back to the default working hours?')) return;
+  setWhStatus('Restoring...', false);
+  try {
+    const r = await fetch(`${API}/settings/work-hours`, {
+      method: 'DELETE',
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    const out = await r.json();
+    if (!r.ok) throw new Error(out.error || `HTTP ${r.status}`);
+    workHours = null;
+    renderWorkHoursEditor();
+    if (view === 'reports' && reportParams()) loadReports();
+    setWhStatus('Default working hours restored.', false);
+  } catch (e) {
+    setWhStatus(`Restore failed: ${e.message}`, true);
+  }
+}
+
+async function loadWorkHours() {
+  try {
+    const out = await api('/settings/work-hours');
+    workHours = out?.workHours && typeof out.workHours === 'object' ? out.workHours : null;
+  } catch (e) {
+    if (e && e.sessionExpired) throw e;
+    console.error('Failed to load working hours:', e);
+  }
+  renderWorkHoursEditor();
 }
 
 function initSearch() {

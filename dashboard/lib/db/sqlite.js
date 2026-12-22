@@ -720,7 +720,7 @@ function create(cfg, shared) {
     // they were active, how long they were away, and overtime outside the work
     // window. The row shaping lives in shared.buildAttendance so the Mongo
     // backend reports exactly the same numbers.
-    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workStart, workEnd } = {}) {
+    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workHours } = {}) {
       const mc = shared.machineClauseSql(machineName, 'machine_name');
       const appRange = shared.dateClauseSql('start_time', startDate, endDate);
       const apps = queryAll(
@@ -737,7 +737,7 @@ function create(cfg, shared) {
           ORDER BY timestamp ASC LIMIT 100000`,
         [...sysRange.params, ...mc.params]
       );
-      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workStart, workEnd });
+      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workHours });
     }
   };
 

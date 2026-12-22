@@ -258,6 +258,24 @@
         .prod-col h4 { font-size: 12px; margin-bottom: 8px; font-weight: 600; }
         .prod-col textarea { width: 100%; min-height: 110px; background: #2a2a2a; border: 1px solid #444; border-radius: 4px; color: #fff; font-size: 12px; padding: 9px; font-family: inherit; resize: vertical; line-height: 1.6; }
         .prod-col textarea:focus { outline: none; border-color: #4a90d9; }
+
+        /* Settings: per-PC working hours and overtime */
+        .wh-head, .wh-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid #2f2f2f; }
+        .wh-head { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #777; border-bottom-color: #444; padding-bottom: 6px; }
+        .wh-label { flex: 1 1 190px; min-width: 160px; font-size: 12px; color: #ddd; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .wh-label .wh-sub { color: #777; font-size: 11px; margin-left: 6px; }
+        .wh-row input[type="time"], .wh-head .wh-cell { width: 118px; flex: 0 0 auto; }
+        .wh-row input[type="time"] { background: #2a2a2a; border: 1px solid #444; border-radius: 4px; color: #fff; font-size: 12px; padding: 6px 7px; font-family: inherit; color-scheme: dark; }
+        .wh-row input[type="number"] { width: 74px; background: #2a2a2a; border: 1px solid #444; border-radius: 4px; color: #fff; font-size: 12px; padding: 6px 7px; font-family: inherit; }
+        .wh-row input:focus { outline: none; border-color: #4a90d9; }
+        .wh-row input:disabled { opacity: .4; }
+        .wh-unit { font-size: 11px; color: #777; margin-left: 5px; }
+        .wh-default { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 12px; background: #242424; border: 1px solid #3a3a3a; border-radius: 5px; margin-bottom: 12px; }
+        .wh-default .wh-label { font-weight: 600; color: #fff; }
+        .wh-default input[type="time"], .wh-default input[type="number"] { background: #2a2a2a; border: 1px solid #444; border-radius: 4px; color: #fff; font-size: 12px; padding: 6px 7px; font-family: inherit; color-scheme: dark; }
+        .wh-default input:focus { outline: none; border-color: #4a90d9; }
+        .wh-check { display: flex; align-items: center; gap: 6px; font-size: 11px; color: #999; cursor: pointer; user-select: none; white-space: nowrap; }
+        .wh-rows { max-width: 760px; }
     </style>
 </head>
 <body>
@@ -449,6 +467,35 @@
                     <button class="primary" onclick="saveProductivity()">Save categories</button>
                     <button onclick="resetProductivity()">Restore defaults</button>
                     <span id="prodStatus" class="watchlist-status"></span>
+                </div>
+            </div>
+
+            <div class="prod-settings">
+                <h2>Working hours &amp; overtime</h2>
+                <div class="settings-sub">Per-PC schedule used by the Attendance report for overtime, late starts and early leaves.</div>
+                <div class="settings-hint">
+                    Times are read against the employee's own local day. <b>Grace</b> is the minutes of leeway before
+                    arriving late or leaving early counts as overtime. Untick a PC to fall back to the default row, so
+                    you only type in the machines that differ.
+                </div>
+                <div class="wh-default">
+                    <span class="wh-label">Default schedule</span>
+                    <label class="wh-check"><input type="time" id="whDefaultStart" step="60" value="09:00" aria-label="Default start"></label>
+                    <label class="wh-check"><input type="time" id="whDefaultEnd" step="60" value="17:00" aria-label="Default end"></label>
+                    <label class="wh-check">Grace <input type="number" id="whDefaultGrace" min="0" max="600" step="5" value="0"><span class="wh-unit">min</span></label>
+                </div>
+                <div class="wh-head">
+                    <span class="wh-label">PC / employee</span>
+                    <span class="wh-cell">Start</span>
+                    <span class="wh-cell">End</span>
+                    <span class="wh-cell">Grace (min)</span>
+                    <span>Override</span>
+                </div>
+                <div id="workHoursRows" class="wh-rows"></div>
+                <div class="settings-actions">
+                    <button class="primary" onclick="saveWorkHours()">Save schedule</button>
+                    <button onclick="resetWorkHours()">Restore defaults</button>
+                    <span id="whStatus" class="watchlist-status"></span>
                 </div>
             </div>
         </div>

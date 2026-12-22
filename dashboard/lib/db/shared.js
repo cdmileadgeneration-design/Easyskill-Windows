@@ -80,22 +80,61 @@ function dayRange(dateStr) {
 
 // Turns raw application rows + idle_start/idle_end events into per-local-day
 // attendance rows. tzOffsetMinutes is the viewer's UTC offset, so a "day" means
-// their day rather than the server's. Overtime is activity outside [workStart,
-// workEnd], minutes from local midnight.
+// their day rather than the server's.
 //
 // Idle is reconstructed from the pairs the agent already sends: idle_start
 // carries how long the user had already been idle, so the interval opens at
 // timestamp - idleMs rather than at the event itself.
-function buildAttendance(apps, events, { tzOffsetMinutes = 0, workStart = 540, workEnd = 1020 } = {}) {
+//
+// workHours is the saved schedule { default: {...}, machines: { name: {...} } }
+// where each entry is { start: "09:00", end: "17:00", grace: 15 }. A machine
+// with no entry falls back to the default, then to DEFAULT_WORK_HOURS, so the
+// report always produces overtime numbers even before anything is configured.
+// grace is minutes of leeway: arriving/leaving inside it is not overtime.
+const DEFAULT_WORK_HOURS = { start: 540, end: 1020, grace: 0 };   // 09:00 - 17:00
+
+function hhmmToMinutes(value) {
+  const m = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(value ?? '').trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function minutesToHhmm(minutes) {
+  const n = Number(minutes);
+  if (!isFinite(n)) return null;
+  const m = ((Math.round(n) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+}
+
+// One machine's schedule in minutes, or null when it is unusable (bad HH:MM,
+// or an end at/before the start - an overnight shift would break day bucketing).
+function normalizeWorkHours(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const start = hhmmToMinutes(raw.start);
+  const end = hhmmToMinutes(raw.end);
+  if (start == null || end == null || end <= start) return null;
+  const graceRaw = Number(raw.grace);
+  return { start, end, grace: isFinite(graceRaw) ? Math.min(Math.max(Math.round(graceRaw), 0), 600) : 0 };
+}
+
+function buildAttendance(apps, events, { tzOffsetMinutes = 0, workHours = null } = {}) {
   const offset = (Number(tzOffsetMinutes) || 0) * 60000;
   const dayOf = (ms) => new Date(ms + offset).toISOString().slice(0, 10);
   const buckets = new Map();
+
+  const byMachine = (workHours && typeof workHours.machines === 'object' && workHours.machines) || {};
+  const fallback = normalizeWorkHours(workHours && workHours.default);
+  const scheduleFor = (machine) =>
+    (machine && normalizeWorkHours(byMachine[machine])) || fallback || DEFAULT_WORK_HOURS;
+
   const bucket = (day, machine) => {
     const key = `${day}|${machine || 'all'}`;
     let b = buckets.get(key);
     if (!b) {
       b = { date: day, machine_name: machine || '', active_seconds: 0, idle_seconds: 0,
-        first_activity: null, last_activity: null, sessions: 0, overtime_seconds: 0 };
+        first_activity: null, last_activity: null, sessions: 0,
+        work_start: null, work_end: null, overtime_seconds: 0,
+        late_start_seconds: 0, early_leave_seconds: 0 };
       buckets.set(key, b);
     }
     return b;
@@ -143,19 +182,30 @@ function buildAttendance(apps, events, { tzOffsetMinutes = 0, workStart = 540, w
     }
   }
 
-  const ws = Number(workStart);
-  const we = Number(workEnd);
   for (const row of buckets.values()) {
-    if (isFinite(ws) && isFinite(we) && row.first_activity && row.last_activity) {
-      const dayStart = new Date(`${row.date}T00:00:00.000Z`).getTime() - offset;
-      const first = new Date(row.first_activity).getTime();
-      const last = new Date(row.last_activity).getTime();
-      const openStart = dayStart + ws * 60000;
-      const openEnd = dayStart + we * 60000;
-      const early = first < openStart ? Math.min(last, openStart) - first : 0;
-      const late = last > openEnd ? last - Math.max(first, openEnd) : 0;
-      row.overtime_seconds = Math.max(0, Math.round(early / 1000)) + Math.max(0, Math.round(late / 1000));
-    }
+    const sched = scheduleFor(row.machine_name);
+    row.work_start = minutesToHhmm(sched.start);
+    row.work_end = minutesToHhmm(sched.end);
+    if (!row.first_activity || !row.last_activity) continue;
+
+    const dayStart = new Date(`${row.date}T00:00:00.000Z`).getTime() - offset;
+    const first = new Date(row.first_activity).getTime();
+    const last = new Date(row.last_activity).getTime();
+    // Grace widens the window on both sides before anything counts as overtime.
+    const openStart = dayStart + (sched.start - sched.grace) * 60000;
+    const openEnd = dayStart + (sched.end + sched.grace) * 60000;
+    const hardStart = dayStart + sched.start * 60000;
+    const hardEnd = dayStart + sched.end * 60000;
+
+    const beforeStart = first < openStart ? Math.min(last, openStart) - first : 0;
+    const afterEnd = last > openEnd ? last - Math.max(first, openEnd) : 0;
+    row.overtime_seconds = Math.max(0, Math.round(beforeStart / 1000)) + Math.max(0, Math.round(afterEnd / 1000));
+
+    // How late they turned up / how early they stopped, beyond the grace period.
+    row.late_start_seconds = first > hardStart + sched.grace * 60000
+      ? Math.round((first - (hardStart + sched.grace * 60000)) / 1000) : 0;
+    row.early_leave_seconds = last < hardEnd - sched.grace * 60000
+      ? Math.round(((hardEnd - sched.grace * 60000) - last) / 1000) : 0;
   }
 
   const rows = [...buckets.values()];
@@ -197,6 +247,10 @@ module.exports = {
   dateClauseSql,
   dateMatchMongo,
   dayRange,
+  DEFAULT_WORK_HOURS,
+  hhmmToMinutes,
+  minutesToHhmm,
+  normalizeWorkHours,
   buildAttendance,
   sanitizeEvent
 };

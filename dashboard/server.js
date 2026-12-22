@@ -9,6 +9,7 @@ const crypto = require('crypto');
 
 const CFG = require('./config');
 const { createDatastore } = require('./lib/db');
+const { hhmmToMinutes, minutesToHhmm, normalizeWorkHours } = require('./lib/db/shared');
 const { createStorage, storageFor } = require('./lib/storage');
 
 const app = express();
@@ -110,6 +111,54 @@ function validateProductivity(raw) {
     productive: cleanList(raw.productive, 'productive'),
     unproductive: cleanList(raw.unproductive, 'unproductive')
   };
+}
+
+// Per-PC schedule: { default?: {start,end,grace}, machines?: { [pc]: {...} } }.
+// Times are "HH:MM" against the employee's own local day; grace is the minutes
+// of leeway before arriving late / leaving early counts as overtime. A PC set
+// to null (or an empty object) falls back to the default, so clearing one row
+// in the UI does not need a separate "delete" call.
+function validateWorkHours(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(new Error('workHours must be an object'), { status: 400 });
+  }
+  const cleanOne = (value, where) => {
+    if (value == null) return null;
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      throw Object.assign(new Error(`${where} must be an object`), { status: 400 });
+    }
+    const norm = normalizeWorkHours(value);
+    if (!norm) {
+      throw Object.assign(
+        new Error(`${where} needs start and end as HH:MM, with the end after the start`),
+        { status: 400 });
+    }
+    return { start: minutesToHhmm(norm.start), end: minutesToHhmm(norm.end), grace: norm.grace };
+  };
+
+  const out = { machines: {} };
+  if (raw.default != null) out.default = cleanOne(raw.default, 'the default schedule');
+
+  const machines = raw.machines;
+  if (machines != null) {
+    if (typeof machines !== 'object' || Array.isArray(machines)) {
+      throw Object.assign(new Error('machines must be an object keyed by PC name'), { status: 400 });
+    }
+    const names = Object.keys(machines);
+    if (names.length > 500) {
+      throw Object.assign(new Error('at most 500 PCs can have their own schedule'), { status: 400 });
+    }
+    for (const name of names) {
+      const pc = String(name).trim();
+      if (!pc) continue;
+      if (pc.length > 80) {
+        throw Object.assign(new Error(`PC name too long: ${pc.slice(0, 80)}...`), { status: 400 });
+      }
+      const entry = cleanOne(machines[name], `"${pc}"`);
+      if (entry) out.machines[pc] = entry;
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -617,6 +666,35 @@ app.delete('/api/settings/productivity', apiLimiter, authenticate, h(async (req,
 }));
 
 // ---------------------------------------------------------------------------
+// Settings - per-PC working hours and overtime
+// ---------------------------------------------------------------------------
+app.get('/api/settings/work-hours', apiLimiter, authenticate, h(async (req, res) => {
+  const saved = readSettings().workHours;
+  res.json({ workHours: saved && typeof saved === 'object' ? saved : null });
+}));
+
+app.put('/api/settings/work-hours', apiLimiter, authenticate, h(async (req, res) => {
+  const workHours = validateWorkHours(req.body?.workHours);
+  const settings = readSettings();
+  settings.workHours = workHours;
+  writeSettings(settings);
+  await audit('update_work_hours', {
+    by: req.user.username,
+    default: workHours.default || null,
+    machines: Object.keys(workHours.machines || {}).length
+  }, req);
+  res.json({ success: true, workHours });
+}));
+
+app.delete('/api/settings/work-hours', apiLimiter, authenticate, h(async (req, res) => {
+  const settings = readSettings();
+  delete settings.workHours;
+  writeSettings(settings);
+  await audit('reset_work_hours', { by: req.user.username }, req);
+  res.json({ success: true, workHours: null });
+}));
+
+// ---------------------------------------------------------------------------
 // Search - one keyword across every lane the timeline renders
 // ---------------------------------------------------------------------------
 app.get('/api/search', apiLimiter, authenticate, h(async (req, res) => {
@@ -646,12 +724,13 @@ app.get('/api/reports/websites', apiLimiter, authenticate, h(async (req, res) =>
 }));
 
 app.get('/api/reports/attendance', apiLimiter, authenticate, h(async (req, res) => {
-  const { startDate, endDate, machine_name, tz, workStart, workEnd } = req.query;
+  const { startDate, endDate, machine_name, tz } = req.query;
+  // The schedule comes from settings, not the query string: whoever edits the
+  // per-PC hours decides how overtime is counted for every report.
   res.json(await db.reportAttendance({
     startDate, endDate, machineName: machine_name,
     tzOffsetMinutes: tz,
-    workStart: workStart != null ? Number(workStart) : undefined,
-    workEnd: workEnd != null ? Number(workEnd) : undefined
+    workHours: readSettings().workHours || null
   }));
 }));
 

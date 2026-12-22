@@ -527,7 +527,7 @@ function create(cfg, shared) {
       return rows;
     },
 
-    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workStart, workEnd } = {}) {
+    async reportAttendance({ startDate, endDate, machineName, tzOffsetMinutes, workHours } = {}) {
       const loadApps = (legacy) => col('application_usage')
         .find(matchFilter({ dateField: 'start_time', startDate, endDate, machineName, legacyMachine: legacy }))
         .project({ start_time: 1, end_time: 1, duration: 1, machine_name: 1 })
@@ -547,7 +547,7 @@ function create(cfg, shared) {
       let events = await loadEvents(false);
       if (!events.length && machineName) events = await loadEvents(true);
 
-      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workStart, workEnd });
+      return shared.buildAttendance(apps, events, { tzOffsetMinutes, workHours });
     },
 
     async appendAudit(entry) {
