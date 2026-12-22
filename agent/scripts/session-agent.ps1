@@ -30,7 +30,39 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Add-Type -TypeDefinition @'
+# ---------------------------------------------------------------------------
+# The C# helper below is compiled by Add-Type, which shells out to csc.exe.
+# csc writes its intermediate file into %TEMP%, and a strict antivirus that
+# scans or quarantines CSCxxxx.TMP mid-compile makes Add-Type fail with
+#   "'C:\Users\...\Temp\CSCxxxx.TMP' is not a valid Win32 resource file"
+# This script used to stop right there, so the supervisor could not see any
+# session and never launched the agent inside the employee's desktop - that PC
+# kept sending activity but never captured a screenshot. Compile into a private
+# temp folder, retry once with a fresh one, and keep a pure-cmdlet fallback.
+# ---------------------------------------------------------------------------
+function Get-AgentScratchDir {
+  $bases = @()
+  if ($env:ProgramData) { $bases += (Join-Path $env:ProgramData 'EasyskillMonitor\state\tmp') }
+  if ($env:TEMP) { $bases += (Join-Path $env:TEMP 'EasyskillMonitor') }
+  foreach ($base in $bases) {
+    try { New-Item -ItemType Directory -Path $base -Force -ErrorAction Stop | Out-Null } catch { continue }
+    # This script runs every few seconds; drop what earlier runs left behind so
+    # the folder never fills with csc temp files.
+    try {
+      Get-ChildItem -LiteralPath $base -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne "run-$PID" } |
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    } catch { }
+    $dir = Join-Path $base "run-$PID"
+    try {
+      New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
+      return $dir
+    } catch { }
+  }
+  return $null
+}
+
+$SessionAgentSource = @'
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
@@ -234,9 +266,32 @@ public static class SessionAgent
 }
 '@
 
-try {
-    if ($Action -eq 'Enumerate') {
-        $sessions = [SessionAgent]::ListSessions() | ForEach-Object {
+$helperLoaded = $false
+$helperError = ''
+$scratch = $null
+for ($attempt = 1; $attempt -le 2 -and -not $helperLoaded; $attempt++) {
+    $scratch = Get-AgentScratchDir
+    $savedTmp = $env:TMP
+    $savedTemp = $env:TEMP
+    if ($scratch) { $env:TMP = $scratch; $env:TEMP = $scratch }
+    try {
+        Add-Type -TypeDefinition $SessionAgentSource -ErrorAction Stop
+        $helperLoaded = $true
+    } catch {
+        # A half-written / quarantined CSC*.TMP is exactly what the retry is for:
+        # bin the folder so the second attempt starts from a clean one.
+        $helperError = $_.Exception.Message
+        if ($scratch) { try { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue } catch { } }
+    } finally {
+        $env:TMP = $savedTmp
+        $env:TEMP = $savedTemp
+    }
+}
+if ($scratch) { try { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue } catch { } }
+
+function Get-AgentSessions {
+    if ($helperLoaded) {
+        return @([SessionAgent]::ListSessions() | ForEach-Object {
             [pscustomobject]@{
                 sessionId   = $_.SessionId
                 user        = $_.User
@@ -244,7 +299,38 @@ try {
                 state       = $_.State
                 interactive = $_.Interactive
             }
+        })
+    }
+    # Compilation is blocked on this machine. One interactive session per
+    # logged-on user is all the supervisor needs, and explorer.exe names both.
+    $list = @()
+    $seen = @{}
+    try {
+        $procs = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)
+    } catch {
+        $procs = @()
+    }
+    foreach ($p in $procs) {
+        $sid = [int]$p.SessionId
+        if ($sid -le 0 -or $seen.ContainsKey($sid)) { continue }
+        $owner = $null
+        try { $owner = Invoke-CimMethod -InputObject $p -MethodName GetOwner -ErrorAction Stop } catch { }
+        if (-not $owner -or -not $owner.User) { continue }
+        $seen[$sid] = $true
+        $list += [pscustomobject]@{
+            sessionId   = $sid
+            user        = [string]$owner.User
+            domain      = [string]$owner.Domain
+            state       = 0
+            interactive = $true
         }
+    }
+    return @($list)
+}
+
+try {
+    if ($Action -eq 'Enumerate') {
+        $sessions = @(Get-AgentSessions)
 
         $selfPid = $PID
         $self = Get-CimInstance Win32_Process -Filter "ProcessId = $selfPid" -ErrorAction SilentlyContinue
@@ -275,10 +361,20 @@ try {
         } | ConvertTo-Json -Depth 5 -Compress
     }
     else {
+        if (-not $helperLoaded) {
+            # Report the real reason instead of "exited with code 1": the agent
+            # in this session cannot be started without the native helper.
+            [pscustomobject]@{
+                error = "session helper could not be compiled on this machine ($helperError) - allow csc.exe in the antivirus and exclude $env:ProgramData\EasyskillMonitor plus the Windows temp folder, then restart the agent supervisor (scheduled task \Easyskill\AgentSupervisor)"
+                code  = -1
+            } | ConvertTo-Json -Compress
+            exit 0
+        }
+
         $pid_ = [SessionAgent]::Launch($SessionId, $NodeExe, $Arguments, $WorkingDirectory, $Desktop)
 
         $user = ''
-        $entry = [SessionAgent]::ListSessions() | Where-Object { $_.SessionId -eq $SessionId } | Select-Object -First 1
+        $entry = Get-AgentSessions | Where-Object { $_.sessionId -eq $SessionId } | Select-Object -First 1
         if ($entry) { $user = $entry.User }
 
         [pscustomobject]@{

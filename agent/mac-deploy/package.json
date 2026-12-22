@@ -1,6 +1,6 @@
 {
   "name": "easyskill-mac-agent",
-  "version": "2.2.1",
+  "version": "3.2.0",
   "description": "Invisible macOS agent delivered as a single signed binary that runs at login and sends usage, screenshots, and system events to the Easyskill dashboard",
   "main": "index.js",
   "scripts": {

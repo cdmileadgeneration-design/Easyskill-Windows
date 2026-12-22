@@ -431,6 +431,8 @@ The project is already written for it:
 | Agent `401 authentication rejected - check agentKey` | `agentKey` ≠ server `AGENT_KEY`. Confirm the key the **server** is actually using: `curl http://3.111.38.240/api/agents` won't help - instead check the `AGENT_KEY` env var on the server (it overrides `config.json` `security.agentKey`). Then re-run `deploy.ps1 -AgentKey <that value>` on the agent. |
 | Agent shows no data | Check `agent/agent.log`; confirm `/api/health` and `/api/agents` |
 | Screenshot `404 File not found` | Blob missing/retention-deleted in Cloudinary, or wrong keys |
+| `Add-Type : '…\CSCxxxx.TMP' is not a valid Win32 resource file` in `supervisor.log` | Antivirus blocked `csc.exe` while PowerShell compiled the session helper. The agent now compiles in a private temp folder, retries, and falls back to `explorer.exe` for session detection - still whitelist `%ProgramData%\EasyskillMonitor` and `csc.exe` (see 9.2) |
+| Install window stops changing / looks stuck | Every install writes `%ProgramData%\EasyskillMonitor\install.log` with a timestamp per step - the last line there names the step it stopped in (see 9.3) |
 | Login always fails | `ADMIN_USER`/`ADMIN_PASSWORD`/`ADMIN_PASSWORD_HASH` mismatch → restart service after changing |
 | Render restarts the service | Health check failing → set Health Check Path to `/api/health` |
 | Cold start slow (30–60 s) | Render free tier sleeps → use a paid instance or a keep-alive ping |
@@ -471,6 +473,88 @@ fresh Atlas cluster without the dashboard ever booting will not have them.
 5. **Screenshots page.** Thumbnails are fetched lazily per card; if the gallery
    is still slow, check the storage provider's latency (`S3_REGION` close to
    the bucket) - every thumbnail is one object read.
+
+### 9.2 A PC sends activity but never a single screenshot
+
+The screenshot is captured by the agent that the **supervisor** starts *inside the
+employee's own desktop session*; a process in Session 0 (a service) can read
+windows but cannot grab the screen. To find that session the supervisor runs
+`scripts/session-agent.ps1`, which used to compile a small C# helper with
+`Add-Type`. `Add-Type` calls `csc.exe`, which writes `CSCxxxx.TMP` into `%TEMP%`;
+when antivirus scans, locks or quarantines that file the compile fails with
+
+```
+Add-Type : 'C:\Users\Admin\AppData\Local\Temp\CSC1A2B.TMP' is not a valid Win32 resource file
+At C:\ProgramData\EasyskillMonitor\scripts\session-agent.ps1:33 char:1
+```
+
+With `$ErrorActionPreference = 'Stop'` the whole script aborted, so the supervisor
+found no sessions, launched no agent in the desktop, and that PC kept uploading
+application/website events (they come from WMI and work from any session) while
+never producing a screenshot. `pm2 logs`, the dashboard and the agent log all
+looked healthy; only `supervisor.log` showed the `enumerate failed:` line.
+
+Current agents handle it without any change on the PC:
+
+1. The helper is compiled into `%ProgramData%\EasyskillMonitor\state\tmp\run-<pid>`
+   (or `%TEMP%\EasyskillMonitor\…` when ProgramData is not writable), not into a
+   shared temp folder that an antivirus is watching.
+2. A failed compile is retried once with a clean folder.
+3. If compilation is still blocked, `Enumerate` falls back to `Get-CimInstance`
+   and derives one interactive session per logged-on user from `explorer.exe`, so
+   the agent is still launched in the right session and screenshots resume.
+   Only the launch step itself needs the native helper; when it is unavailable
+   the supervisor logs the reason instead of `exited with code 1`.
+
+If you still see the error in `supervisor.log` after updating the agent, add an
+antivirus exclusion (Defender example):
+
+```powershell
+Add-MpPreference -ExclusionPath "$env:ProgramData\EasyskillMonitor"
+Add-MpPreference -ExclusionProcess 'csc.exe'
+Add-MpPreference -ExclusionProcess 'powershell.exe'
+# restart the supervisor so it re-runs the script (default install = scheduled tasks)
+Stop-ScheduledTask  -TaskName AgentSupervisor -TaskPath '\Easyskill\'
+Start-ScheduledTask -TaskName AgentSupervisor -TaskPath '\Easyskill\'
+```
+
+Third-party AV (Quick Heal, Sophos, ESET, Kaspersky) needs the same exclusions in
+its own console - it will not honour `Add-MpPreference`.
+
+### 9.3 The installer appears to hang on an employee's PC
+
+`deploy.ps1` prints a clock time on every step and writes the same output to
+`%ProgramData%\EasyskillMonitor\install.log`. If a window stops changing, open
+that file - the last line is the step it is sitting in, so you do not have to
+reproduce it.
+
+The steps that legitimately take a while, in order of how long they usually are:
+
+1. `Installing agent to …` - the 88 MB `TelemetryHost.exe` is copied and
+   antivirus scans it on write. A minute on a slow HDD with a real-time scanner.
+2. `Locking down folder permissions` - `takeown` plus an ACL write on **every**
+   file. On a fresh bundled install that is ~10 files; on an update over an old
+   Node-based install it also walked a full `node_modules`, which is why the
+   installer now prints `... 200 / N paths` progress and only shows a total when
+   the tree is large.
+3. `Node.js not found - installing a portable copy` - only happens when the
+   `dist\` subfolder is missing from the extracted zip. It downloads ~30 MB from
+   nodejs.org and then runs `npm install`, so it needs internet and can fail
+   behind a proxy. Always deploy the zip extracted as-is, with `dist\` inside.
+
+What was fixed in 2.3.2, in case an older package is still on a USB stick:
+
+- the `AgentKeeper` task fires every 60 s and used to restart the agent in the
+  middle of the file copy and ACL pass, holding files open. It is now paused for
+  the duration of the install and re-enabled when the tasks are re-registered.
+- every `Read-Host` prompt is preceded by `-- waiting for your input --`, so a
+  missed prompt (the usual cause of a "frozen" install) is obvious.
+- the Node download has a 5-minute cap, TLS 1.2 is forced for old Windows
+  images, and a failure now says what to do instead of erroring obscurely.
+
+If the log's last line is `Starting agent` and the window does not close, the
+agent is already installed - the window is only waiting at the final `pause` in
+`install.bat`. Press a key.
 
 ---
 

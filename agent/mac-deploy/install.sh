@@ -24,8 +24,14 @@ while [ $# -gt 0 ]; do
 done
 
 ARCH=$(uname -m 2>/dev/null || echo arm64)
+# uname reports x86_64 / arm64; the shipped files are named -x64 / -arm64.
+case "$ARCH" in
+  x86_64) PKG_ARCH="x64" ;;
+  arm64|aarch64) PKG_ARCH="arm64" ;;
+  *) PKG_ARCH="$ARCH" ;;
+esac
 EXECUTABLE=""
-for candidate in "$SCRIPT_DIR/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent" "$SCRIPT_DIR/mac-easyskill-agent"; do
+for candidate in "$SCRIPT_DIR/mac-easyskill-agent-$PKG_ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent-$PKG_ARCH" "$SCRIPT_DIR/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent-$ARCH" "$SCRIPT_DIR/dist/mac-easyskill-agent" "$SCRIPT_DIR/mac-easyskill-agent"; do
   if [ -f "$candidate" ]; then
     EXECUTABLE="$candidate"
     break
@@ -134,6 +140,16 @@ chmod 600 "$UNSTOKEN" 2>/dev/null || true
 
 if command -v launchctl >/dev/null 2>&1; then
   launchctl load "$PLIST_PATH" 2>/dev/null || true
+fi
+
+# Ask for Screen Recording once, now, instead of failing silently on every
+# screenshot cycle later. Already-granted machines return immediately.
+if [ -x "$TARGET_BASE_EXECUTABLE" ] && [ "$(cd "$(dirname "$TARGET_BASE_EXECUTABLE")" && pwd)" != "$SCRIPT_DIR" ]; then
+  echo
+  echo "==> Screen Recording permission"
+  EASYSKILL_PERMISSION_WAIT="${EASYSKILL_PERMISSION_WAIT:-180}" \
+    "$TARGET_BASE_EXECUTABLE" --request-permissions || \
+    echo "warning: Screen Recording still off; re-run: sudo ./install-system.sh --permissions-only" >&2
 fi
 
 echo "installed executable to: $TARGET_BASE_EXECUTABLE"

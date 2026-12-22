@@ -78,11 +78,11 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n').slice(1); // skip header
+        const lines = stdout.split('\n').slice(1); // skip header
         const seen = new Set();
         let count = 0;
         for (const line of lines) {
-          const m = line.match(/^(\\S+)\\s+(\\d+)\\s+(\\d+)\\s+([\\.0-9]+)/);
+          const m = line.match(/^(\S+)\s+(\d+)\s+(\d+)\s+([.0-9]+)/);
           if (!m) continue;
           const name = m[1];
           const pid = parseInt(m[2], 10);
@@ -111,11 +111,11 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n');
+        const lines = stdout.split('\n');
         const seen = new Set();
         const unique = [];
         for (const line of lines) {
-          const m = line.match(/^[-a-zA-Z]+\\s+(\\S+):(\\d+)\\s+(\\S+):(\\d+)\\s+(\\S+)/);
+          const m = line.match(/^[-a-zA-Z]+\s+(\S+):(\d+)\s+(\S+):(\d+)\s+(\S+)/);
           if (!m) continue;
           const proto = line.startsWith('tcp') ? 'TCP' : line.startsWith('udp') ? 'UDP' : '';
           if (!proto) continue;
@@ -151,7 +151,7 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n').filter(Boolean);
+        const lines = stdout.split('\n').filter(Boolean);
         for (const line of lines) {
           const name = line.trim();
           if (name) {
@@ -170,7 +170,7 @@ class SystemMonitor {
           ['-lc', 'brew list 2>/dev/null || true'],
           { timeout: 20000 }
         );
-        for (const name of brewOut.split('\\n').filter(Boolean)) {
+        for (const name of brewOut.split('\n').filter(Boolean)) {
           this.agent.logEvent('installed_software', {
             name: 'brew:' + name,
             version: '',

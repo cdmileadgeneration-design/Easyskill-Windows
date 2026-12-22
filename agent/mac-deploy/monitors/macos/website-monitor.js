@@ -50,7 +50,7 @@ class WebsiteMonitor {
     if (!fs.existsSync(base)) return out;
     try {
       for (const entry of fs.readdirSync(base)) {
-        if (entry === 'Default' || /^Profile \\d+$/.test(entry)) {
+        if (entry === 'Default' || /^Profile \d+$/.test(entry)) {
           const hist = path.join(base, entry, 'History');
           if (fs.existsSync(hist)) out.push(hist);
         }

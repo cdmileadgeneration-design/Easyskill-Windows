@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- TEMPLATE. Do not upload this file as-is: the CodeRequirement strings
+       identify the agent binary by its signature, and the value below matches
+       no real build. Generate the real profile on a Mac with build-profile.sh
+       (see README.md); that script reads the requirement with codesign.
+
+       Schema notes for anyone editing this by hand:
+       - every key under Services is an ARRAY of identity dictionaries
+       - IdentifierType is the lowercase "path" (the agent is a bare binary,
+         not an app bundle, so bundleID is not appropriate)
+       - CodeRequirement is required and comes from: codesign -dr - <binary> -->
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.servicemanagement</string>
+      <key>PayloadIdentifier</key>
+      <string>com.easyskill.agent.mdm.servicemanagement</string>
+      <key>PayloadUUID</key>
+      <string>0a1b2c3d-4e5f-4a6b-8c7d-112233445566</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadDisplayName</key>
+      <string>Easyskill agent background item</string>
+      <key>Rules</key>
+      <array>
+        <dict>
+          <key>RuleType</key>
+          <string>Label</string>
+          <key>RuleValue</key>
+          <string>com.easyskill.agent</string>
+          <key>Comment</key>
+          <string>Easyskill monitoring agent - managed by the company</string>
+        </dict>
+      </array>
+    </dict>
+    <dict>
+      <key>PayloadType</key>
+      <string>com.apple.TCC.configuration-profile-policy</string>
+      <key>PayloadIdentifier</key>
+      <string>com.easyskill.agent.mdm.tcc</string>
+      <key>PayloadUUID</key>
+      <string>0a1b2c3d-4e5f-4a6b-8c7d-112233445577</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>PayloadDisplayName</key>
+      <string>Easyskill agent privacy permissions</string>
+      <key>Services</key>
+      <dict>
+        <key>ScreenCapture</key>
+        <array>
+          <dict>
+            <key>Allowed</key>
+            <true/>
+            <key>Identifier</key>
+            <string>/Library/Application Support/.easyskill-agent/mac-easyskill-agent</string>
+            <key>IdentifierType</key>
+            <string>path</string>
+            <key>CodeRequirement</key>
+            <string>REPLACE_WITH_codesign_-dr_-_OUTPUT</string>
+            <key>StaticCode</key>
+            <false/>
+            <key>Comment</key>
+            <string>Screen Recording for the Easyskill agent screenshots</string>
+          </dict>
+        </array>
+        <key>Accessibility</key>
+        <array>
+          <dict>
+            <key>Allowed</key>
+            <true/>
+            <key>Identifier</key>
+            <string>/Library/Application Support/.easyskill-agent/mac-easyskill-agent</string>
+            <key>IdentifierType</key>
+            <string>path</string>
+            <key>CodeRequirement</key>
+            <string>REPLACE_WITH_codesign_-dr_-_OUTPUT</string>
+            <key>StaticCode</key>
+            <false/>
+            <key>Comment</key>
+            <string>Accessibility for foreground window titles</string>
+          </dict>
+        </array>
+      </dict>
+    </dict>
+  </array>
+
+  <key>PayloadType</key>
+  <string>Configuration</string>
+  <key>PayloadIdentifier</key>
+  <string>com.easyskill.agent.mdm</string>
+  <key>PayloadUUID</key>
+  <string>0a1b2c3d-4e5f-4a6b-8c7d-112233445588</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+  <key>PayloadDisplayName</key>
+  <string>Easyskill Agent (managed)</string>
+  <key>PayloadDescription</key>
+  <string>Keeps the company monitoring agent running: the background item cannot be switched off in Login Items and Extensions, and Screen Recording and Accessibility stay granted.</string>
+  <key>PayloadOrganization</key>
+  <string>Easyskill</string>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadRemovalDisallowed</key>
+  <true/>
+</dict>
+</plist>

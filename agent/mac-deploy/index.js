@@ -7,7 +7,7 @@
 // dashboard name from the bundle config and never asks the user for anything.
 const os = require('os');
 
-const AGENT_VERSION = '2.2.1';
+const AGENT_VERSION = '3.2.0';
 const SERVER_URL = 'http://3.111.38.240/';
 const AGENT_KEY = '6138abd7e31445f9e92c04a55087517fc1869699d2128b04b78cd18381506545';
 
@@ -224,7 +224,9 @@ class MacAgent {
     return new Promise((resolve, reject) => {
       let url;
       try {
-        url = new URL(this.config.serverUrl + endpoint);
+        // serverUrl may end with '/' and endpoint starts with '/', which would
+        // build '//api/...' and get a 404 from the server. Join exactly once.
+        url = new URL(String(this.config.serverUrl || '').replace(/\/+$/, '') + '/' + String(endpoint || '').replace(/^\/+/, ''));
       } catch (e) {
         return reject(new Error('invalid serverUrl: ' + this.config.serverUrl));
       }

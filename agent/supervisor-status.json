@@ -1,0 +1,15 @@
+{
+  "sessions": 1,
+  "agents": 1,
+  "lastError": "enumerate: ConvertTo-Json : \r\n",
+  "lastReconcile": "2026-11-26T13:57:15.290Z",
+  "selfSessionId": 1,
+  "agentVersion": "1.0.0",
+  "supervisorVersion": "1.0.0",
+  "uptimeMs": 2445387,
+  "launched": 0,
+  "config": {
+    "serverUrl": "http://3.111.38.240/",
+    "machineName": "DESKTOP-SD93DP9"
+  }
+}

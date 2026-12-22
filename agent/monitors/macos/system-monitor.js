@@ -78,11 +78,11 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n').slice(1); // skip header
+        const lines = stdout.split('\n').slice(1); // skip header
         const seen = new Set();
         let count = 0;
         for (const line of lines) {
-          const m = line.match(/^(\\S+)\\s+(\\d+)\\s+(\\d+)\\s+([\\.0-9]+)/);
+          const m = line.match(/^(\S+)\s+(\d+)\s+(\d+)\s+([.0-9]+)/);
           if (!m) continue;
           const name = m[1];
           const pid = parseInt(m[2], 10);
@@ -111,17 +111,21 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n');
+        // macOS netstat prints addresses as host.port (IPv4) or host.port with
+        // a dotted port suffix - there is no colon separator like Linux, so
+        // split fields on whitespace and keep addresses verbatim.
+        const lines = stdout.split('\n');
         const seen = new Set();
         const unique = [];
         for (const line of lines) {
-          const m = line.match(/^[-a-zA-Z]+\\s+(\\S+):(\\d+)\\s+(\\S+):(\\d+)\\s+(\\S+)/);
-          if (!m) continue;
-          const proto = line.startsWith('tcp') ? 'TCP' : line.startsWith('udp') ? 'UDP' : '';
-          if (!proto) continue;
-          const local = `${m[1]}:${m[2]}`;
-          const remote = `${m[3]}:${m[4]}`;
-          const status = m[5];
+          const parts = line.trim().split(/\s+/);
+          if (parts.length < 3) continue;
+          if (!/^(tcp|udp)/i.test(parts[0])) continue;
+          const proto = /^tcp/i.test(parts[0]) ? 'TCP' : 'UDP';
+          const local = parts[1];
+          const remote = parts[2];
+          const status = parts[3] || (proto === 'UDP' ? 'UDP' : '');
+          if (!remote || remote === '*.*') continue;
           const key = `${remote}|${status}`;
           if (seen.has(key)) continue;
           seen.add(key);
@@ -151,7 +155,7 @@ class SystemMonitor {
           { timeout: 20000 }
         );
 
-        const lines = stdout.split('\\n').filter(Boolean);
+        const lines = stdout.split('\n').filter(Boolean);
         for (const line of lines) {
           const name = line.trim();
           if (name) {
@@ -170,7 +174,7 @@ class SystemMonitor {
           ['-lc', 'brew list 2>/dev/null || true'],
           { timeout: 20000 }
         );
-        for (const name of brewOut.split('\\n').filter(Boolean)) {
+        for (const name of brewOut.split('\n').filter(Boolean)) {
           this.agent.logEvent('installed_software', {
             name: 'brew:' + name,
             version: '',

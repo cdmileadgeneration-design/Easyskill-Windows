@@ -93,7 +93,10 @@ class ActivityMonitor {
       if (continueSegment) this.windowStartTime = end;
       return;
     }
-    const [processName, title] = this.currentWindow.split('|');
+    const sep = '|';
+    const idx = this.currentWindow.indexOf(sep);
+    const processName = idx >= 0 ? this.currentWindow.slice(0, idx) : this.currentWindow;
+    const title = idx >= 0 ? this.currentWindow.slice(idx + sep.length) : '';
     this.agent.logEvent('application_usage', {
       process_name: processName,
       window_title: title,

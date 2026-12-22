@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Per-user agent: one copy lives in each logged-in user's
+       ~/Library/LaunchAgents and is bootstrapped into gui/<uid> by the
+       supervisor. KeepAlive makes launchd restart the agent the moment it
+       exits - even if the supervisor itself is busy or dead.
+       LimitLoadToSessionType=Aqua keeps it out of SSH-only sessions: window
+       titles and screenshots only exist in the real desktop session. -->
+  <key>Label</key>
+  <string>com.easyskill.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/usr/local/lib/easyskill-agent/macos/launchd-agent.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+
+  <key>StandardOutPath</key>
+  <string>/usr/local/lib/easyskill-agent/state/agent-stdout.log</string>
+  <key>StandardErrorPath</key>
+  <string>/usr/local/lib/easyskill-agent/state/agent-stderr.log</string>
+</dict>
+</plist>

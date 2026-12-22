@@ -6,7 +6,7 @@ const os = require('os');
 
 const { parseArgs, applyProfile, loadConfig, userTag, appendLog, statePath } = require('./lib');
 
-const AGENT_VERSION = '2.2.1';
+const AGENT_VERSION = require('./package.json').version;
 
 // Session context flags must be applied before any monitor reads os.homedir()
 // or process.env vars, otherwise a supervisor launching us from a different
@@ -297,14 +297,23 @@ process.on('SIGTERM', () => agent.stop().then(() => process.exit(0)));
 process.on('SIGINT', () => agent.stop().then(() => process.exit(0)));
 
 process.on('uncaughtException', (err) => {
-  agent.log(`Uncaught exception: ${err.message}`);
+  const detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
+  agent.log(`Uncaught exception: ${detail}`);
   try { agent.saveOutbox(); } catch (e) {}
-  process.exit(1);
+  // Keep running: launchd would restart us, but the same crash would just
+  // repeat while the dashboard sees an agent that keeps dying. Staying alive
+  // keeps heartbeats and every healthy monitor flowing; the crash is logged.
 });
-process.on('unhandledRejection', (reason) => agent.log(`Unhandled rejection: ${reason}`));
+process.on('unhandledRejection', (reason) => {
+  const detail = reason && (reason.stack || reason.message) ? (reason.stack || reason.message) : String(reason);
+  agent.log(`Unhandled rejection: ${detail}`);
+});
+process.on('exit', (code) => {
+  try { agent.log(`Process exiting (code ${code})`); } catch (e) {}
+});
 
 agent.start().catch((err) => {
-  agent.log(`Failed to start: ${err.message}`);
+  agent.log(`Failed to start: ${err && (err.stack || err.message) ? (err.stack || err.message) : err}`);
   process.exit(1);
 });
 

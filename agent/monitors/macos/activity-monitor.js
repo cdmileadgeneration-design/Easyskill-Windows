@@ -7,18 +7,54 @@ const execFileAsync = promisify(execFile);
 
 const FOREGROUND_OSASCRIPT = `
 on run
-    set frontApp to name of first application process whose frontmost is true
-    tell application "System Events" to set winTitle to (name of window 1 of application frontApp)
-    return frontApp & "|||" & winTitle
+    tell application "System Events"
+        set frontProc to first application process whose frontmost is true
+        set frontApp to name of frontProc
+        set frontPid to unix id of frontProc
+        set winTitle to ""
+        try
+            set winTitle to name of front window of frontProc
+        on error
+            try
+                set winTitle to name of window 1 of frontProc
+            on error
+                set winTitle to ""
+            end try
+        end try
+    end tell
+    return frontApp & (character id 10) & winTitle & (character id 10) & (frontPid as text)
 end run
 `;
 
-const IDLE_OSASCRIPT = `
-on run
-    tell application "System Events" to set idleSecs to (do shell script "ioreg -c IOUserIdleTime -r | grep -i 'IdleTime' | tail -1 | awk '{print \\\\$4}' | sed 's/^0*//'")
-    return idleSecs
+const BROWSER_TAB_OSASCRIPT = `
+on run argv
+    set appName to item 1 of argv
+    set tabTitle to ""
+    try
+        if appName is "Google Chrome" or appName is "Chromium" or appName is "Brave Browser" or appName is "Microsoft Edge" or appName is "Opera" then
+            tell application appName
+                if (count of windows) > 0 then
+                    set tabTitle to title of active tab of front window
+                end if
+            end tell
+        else if appName is "Safari" then
+            tell application appName
+                if (count of windows) > 0 then
+                    set tabTitle to name of current tab of front window
+                end if
+            end tell
+        end if
+    on error
+        set tabTitle to ""
+    end try
+    return tabTitle
 end run
 `;
+
+const BROWSER_NAMES = new Set([
+  'Google Chrome', 'Chromium', 'Brave Browser', 'Microsoft Edge', 'Opera',
+  'Safari', 'Firefox', 'Arc', 'Vivaldi', 'Zen Browser'
+]);
 
 class ActivityMonitor {
   constructor(agent) {
@@ -31,10 +67,24 @@ class ActivityMonitor {
     this.heartbeatWindowInterval = null;
     this.warnedScripts = new Set();
     this.pollFailures = 0;
+    this.osascriptFailures = 0;
+    this.usingFallback = false;
+    this.lastPollAt = 0;
+    this.lastOkAt = 0;
+  }
+
+  health() {
+    if (!this.pollInterval) return { ok: false, reason: 'window poll not scheduled' };
+    const age = this.lastPollAt ? Date.now() - this.lastPollAt : 0;
+    if (age > 180000) {
+      return { ok: false, reason: `no window poll for ${Math.round(age / 1000)}s`, using_fallback: this.usingFallback };
+    }
+    return { ok: true, using_fallback: this.usingFallback, last_ok_at: this.lastOkAt || 0, failures: this.pollFailures };
   }
 
   async start() {
     console.log('[ActivityMonitor] Starting...');
+    this.lastPollAt = Date.now();
     this.trackWindowChanges();
     this.trackIdleTime();
     this.heartbeatWindowInterval = setInterval(() => this.flushSegment(Date.now(), true), 30000);
@@ -44,6 +94,9 @@ class ActivityMonitor {
     if (this.pollInterval) clearInterval(this.pollInterval);
     if (this.idleInterval) clearInterval(this.idleInterval);
     if (this.heartbeatWindowInterval) clearInterval(this.heartbeatWindowInterval);
+    this.pollInterval = null;
+    this.idleInterval = null;
+    this.heartbeatWindowInterval = null;
     this.flushSegment(Date.now());
     console.log('[ActivityMonitor] Stopped');
   }
@@ -56,11 +109,19 @@ class ActivityMonitor {
       if (continueSegment) this.windowStartTime = end;
       return;
     }
-    const [processName, title] = this.currentWindow.split('|||');
+    const sep = '|||';
+    const idx = this.currentWindow.indexOf(sep);
+    const processName = idx >= 0 ? this.currentWindow.slice(0, idx) : this.currentWindow;
+    const rest = idx >= 0 ? this.currentWindow.slice(idx + sep.length) : '';
+    const lastSep = rest.lastIndexOf(sep);
+    const title = lastSep >= 0 ? rest.slice(0, lastSep) : rest;
+    const pidStr = lastSep >= 0 ? rest.slice(lastSep + sep.length) : '';
+    const pid = parseInt(pidStr, 10) || 0;
     this.agent.logEvent('application_usage', {
       process_name: processName,
       window_title: title,
-      exe_path: '',
+      exe_path: this.currentExePath || '',
+      pid: pid,
       start_time: new Date(this.windowStartTime).toISOString(),
       end_time: new Date(end).toISOString(),
       duration: Math.floor(duration / 1000),
@@ -69,23 +130,15 @@ class ActivityMonitor {
     this.windowStartTime = continueSegment ? end : null;
   }
 
-  async runAppleScript(script, timeoutMs = 5000) {
-    const { stdout } = await execFileAsync(
-      'osascript',
-      ['-e', script],
-      { timeout: timeoutMs, maxBuffer: 1024 * 1024 }
-    );
-    return stdout.trim();
-  }
-
   trackWindowChanges() {
     this.pollInterval = setInterval(async () => {
+      this.lastPollAt = Date.now();
       try {
         if (this.isIdle) return;
         const windowInfo = await this.getActiveWindow();
         if (!windowInfo) return;
 
-        const newWindow = `${windowInfo.processName}|||${windowInfo.title}`;
+        const newWindow = `${windowInfo.processName}|||${windowInfo.title}|||${windowInfo.pid || 0}`;
 
         if (newWindow !== this.currentWindow) {
           this.flushSegment(Date.now());
@@ -135,24 +188,90 @@ class ActivityMonitor {
   }
 
   async getActiveWindow() {
+    let frontApp = '';
+    let title = '';
+    let pid = 0;
     try {
-      const stdout = await this.runAppleScript(FOREGROUND_OSASCRIPT);
-      if (stdout && stdout.trim()) {
-        const parts = stdout.split('|||');
-        const title = parts[1] || '';
-        this.pollFailures = 0;
-        return {
-          title,
-          processName: parts[0] || 'unknown',
-          exePath: '',
-          pid: 0
-        };
+      const { stdout } = await execFileAsync(
+        'osascript',
+        ['-e', FOREGROUND_OSASCRIPT],
+        { timeout: 5000, maxBuffer: 1024 * 1024 }
+      );
+      const lines = String(stdout).trim().split('\n');
+      frontApp = (lines[0] || '').trim();
+      title = (lines[1] || '').trim();
+      pid = parseInt((lines[2] || '').trim(), 10) || 0;
+      this.pollFailures = 0;
+      this.lastOkAt = Date.now();
+      if (this.usingFallback) {
+        this.usingFallback = false;
+        this.agent.log('ActivityMonitor: AppleScript window titles are working again');
       }
-      this.noteFailure('no window info returned');
+      this.osascriptFailures = 0;
     } catch (e) {
-      this.noteFailure(e.message);
+      this.noteOsascriptFailure(e.message);
+    }
+
+    if (!title && frontApp && BROWSER_NAMES.has(frontApp)) {
+      try {
+        const { stdout } = await execFileAsync(
+          'osascript',
+          ['-e', BROWSER_TAB_OSASCRIPT, '--', frontApp],
+          { timeout: 5000, maxBuffer: 1024 * 1024 }
+        );
+        const t = String(stdout).trim();
+        if (t) title = t;
+      } catch (e) { /* ignore - Automation not granted or browser not scriptable */ }
+    }
+
+    if (frontApp) {
+      const exePath = await this.getExePath(pid);
+      return { title, processName: frontApp, exePath, pid };
+    }
+
+    const processName = await this.getFrontAppViaLsappinfo();
+    if (processName) {
+      if (!this.usingFallback) {
+        this.usingFallback = true;
+        this.agent.log(`ActivityMonitor: using lsappinfo fallback - app names only, no window titles (front app: ${processName})`);
+      }
+      this.pollFailures = 0;
+      return { title: '', processName, exePath: '', pid: 0 };
     }
     return null;
+  }
+
+  async getFrontAppViaLsappinfo() {
+    try {
+      const { stdout } = await execFileAsync('lsappinfo', ['front'], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      const asn = String(stdout).trim();
+      if (!asn) return '';
+      const info = await execFileAsync('lsappinfo', ['info', '-only', 'name', asn], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      const match = /"LSDisplayName"\s*=\s*"([^"]*)"/.exec(String(info.stdout));
+      return match ? match[1] : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  async getExePath(pid) {
+    if (!pid) return '';
+    try {
+      const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 3000, maxBuffer: 1024 * 1024 });
+      return String(stdout).trim();
+    } catch (e) {
+      return '';
+    }
+  }
+
+  noteOsascriptFailure(message) {
+    this.osascriptFailures += 1;
+    if (this.osascriptFailures === 1 || this.osascriptFailures % 50 === 0) {
+      this.agent.log(`ActivityMonitor: AppleScript window read failed (${this.osascriptFailures}x): ${message}`);
+      if (this.osascriptFailures === 1) {
+        this.agent.log('ActivityMonitor: grant Accessibility to "mac-easyskill-agent" (System Settings > Privacy & Security > Accessibility) to record window titles, including Chrome tab names; grant Automation if the browser-tab fallback is needed');
+      }
+    }
   }
 
   noteFailure(message) {
@@ -164,8 +283,10 @@ class ActivityMonitor {
 
   async getIdleTimeMs() {
     try {
-      const stdout = await this.runAppleScript(IDLE_OSASCRIPT);
-      return parseInt((stdout || '').trim()) || 0;
+      const { stdout } = await execFileAsync('ioreg', ['-c', 'IOHIDSystem'], { timeout: 5000, maxBuffer: 1024 * 1024 });
+      const match = /"HIDIdleTime"\s*=\s*(\d+)/.exec(stdout);
+      if (!match) return 0;
+      return Math.floor(Number(match[1]) / 1e6);
     } catch (e) {
       return 0;
     }

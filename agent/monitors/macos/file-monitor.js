@@ -9,8 +9,8 @@ class FileMonitor {
     this.seenRecentItems = new Set();
     this.recentCheckInterval = null;
     this.ignoredRoots = [
-      require('../lib').STATE_DIR,
-      path.resolve(__dirname, '..')
+      require('../../lib').STATE_DIR,
+      path.resolve(__dirname, '..', '..')
     ].filter(Boolean);
   }
 

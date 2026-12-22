@@ -48,6 +48,12 @@ class ScreenshotMonitor {
     // Same key derivation the dashboard expects; it records key_id and uses it
     // to decrypt the stored image.
     this.keyId = os.hostname() + os.userInfo().username;
+    // Screen Recording permission state, tri-state: null = not observed yet.
+    // Transitions are posted to the dashboard so a revoked permission is
+    // visible there within one capture cycle instead of failing silently.
+    this.permissionGranted = null;
+    this.permissionAsked = false;
+    this.preflightBin = path.join(__dirname, '..', '..', 'macos', 'preflight');
   }
 
   async start() {
@@ -90,17 +96,65 @@ class ScreenshotMonitor {
     });
   }
 
+  // Best effort: runs the compiled preflight helper, which asks macOS for the
+  // Screen Recording prompt the first time it is missing. Never throws and
+  // never blocks a capture - screencapture itself stays the source of truth.
+  requestPermissionIfNeeded() {
+    if (this.permissionGranted === true || this.permissionAsked) return;
+    if (!fs.existsSync(this.preflightBin)) return;
+    try {
+      require('child_process').execFileSync(this.preflightBin, [], { timeout: 5000, stdio: 'ignore' });
+    } catch (e) {
+      if (e && e.status === 3) {
+        this.permissionAsked = true;
+        this.agent.log(
+          'ScreenshotMonitor: Screen Recording permission missing - macOS prompt requested. ' +
+          'If nothing appears, grant it manually: System Settings > Privacy & Security > Screen & System Audio Recording'
+        );
+      }
+      // Any other failure (helper not compiled, old macOS) is ignored.
+    }
+  }
+
+  // Transition detector for the Screen Recording permission.
+  //   first observation denied  -> emits screenshot_permission_revoked
+  //   denied -> granted          -> emits screenshot_permission_granted
+  //   granted -> denied          -> emits screenshot_permission_revoked  (employee toggled it off)
+  //   first observation granted -> no event (normal startup)
+  setPermission(granted, detail) {
+    if (this.permissionGranted === granted) return;
+    const first = this.permissionGranted === null;
+    this.permissionGranted = granted;
+    const type = granted ? 'screenshot_permission_granted' : 'screenshot_permission_revoked';
+    if (first && granted) return; // quiet, healthy startup
+    this.agent.log(`ScreenshotMonitor: screen recording permission ${granted ? 'GRANTED' : 'REVOKED'}${detail ? ` (${detail})` : ''}`);
+    try {
+      this.agent.logEvent('system_events', {
+        event_type: type,
+        event_data: JSON.stringify({ detail: detail || '', source: 'screenshot-monitor' }),
+        timestamp: new Date().toISOString(),
+        user_name: os.userInfo().username
+      });
+    } catch (e) { /* logging must never break capture */ }
+  }
+
   capture() {
+    this.requestPermissionIfNeeded();
     const filepath = path.join(os.tmpdir(), `.easyskill-shot-${process.pid}-${Date.now()}.jpg`);
     // `screencapture -x` is silent, `-t jpg` writes JPEG directly. Screen
     // Recording permission is required; without it macOS writes no file.
     return execFileAsync('screencapture', ['-x', '-t', 'jpg', filepath], { timeout: 30000 })
       .then(() => {
         if (!fs.existsSync(filepath)) {
-          throw new Error('screencapture produced no file - grant Screen Recording permission to the agent');
+          this.setPermission(false, 'screencapture produced no file');
+          throw new Error(
+            'screencapture produced no file - Screen Recording permission is missing or was revoked ' +
+            '(employee turned it off). Grant it: System Settings > Privacy & Security > Screen & System Audio Recording'
+          );
         }
         const size = fs.statSync(filepath).size;
         if (!size) throw new Error('capture file is empty');
+        this.setPermission(true);
         return this.downscale(filepath).then(() => ({ filepath, size }));
       });
   }

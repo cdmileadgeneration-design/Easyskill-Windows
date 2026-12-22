@@ -37,17 +37,23 @@ class UsbMonitor {
     try {
       // diskutil list -plist gives a structured list of all disks.
       const { stdout } = await execFileAsync('diskutil', ['list', '-plist']);
-      const plist = require('plist');
-      const disks = plist.parse(stdout);
       const out = [];
-      for (const disk of disks.Disks || []) {
-        if (disk.VolumeName && disk.MountPoint && disk.FileSystemProfile) {
-          const type = disk.FileSystemProfile.attribute || '';
-          if (type === 'Apple_HFS' || type === 'Apple_UFS' || type === 'MS-DOS_FAT' || type === 'EXFAT') {
+      // Parse the plist XML directly - avoids a runtime dependency on the
+      // `plist` npm package (which is not installed in this project).
+      // We extract VolumeName, MountPoint, and device type from each disk entry.
+      const diskBlocks = stdout.split(/<dict>/).slice(1);
+      for (const block of diskBlocks) {
+        const volumeName = this.plistValue(block, 'VolumeName');
+        const mountPoint = this.plistValue(block, 'MountPoint');
+        const deviceNode = this.plistValue(block, 'DeviceNode');
+        const fsType = this.plistValue(block, 'FileSystemType') || this.plistValue(block, 'FileSystem');
+        if (volumeName && mountPoint) {
+          // Only track removable/human-readable filesystems
+          if (fsType && /HFS|UFS|FAT|exFAT|APFS/i.test(fsType)) {
             out.push({
-              name: disk.VolumeName,
-              volumeId: disk.MountPoint,
-              deviceId: disk.DeviceNode || ''
+              name: volumeName,
+              volumeId: mountPoint,
+              deviceId: deviceNode || mountPoint
             });
           }
         }
@@ -56,6 +62,12 @@ class UsbMonitor {
     } catch (e) {
       return [];
     }
+  }
+
+  // Extract a <string> value following a given <key> in a plist XML block.
+  plistValue(block, key) {
+    const m = block.match(new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`));
+    return m ? m[1] : '';
   }
 
   async checkForNewVolumes() {

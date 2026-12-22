@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- Root daemon: starts at boot before anyone logs in and launchd restarts
+       it unconditionally on crash (KeepAlive). This is layer 1 of "never die".
+       Layer 2 is the per-user com.easyskill.agent LaunchAgent; layer 3 is the
+       supervisor's own 10s reconcile loop. -->
+  <key>Label</key>
+  <string>com.easyskill.supervisor</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>/usr/local/lib/easyskill-agent/macos/launchd-supervisor.sh</string>
+  </array>
+
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>/var/log/easyskill-supervisor.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/easyskill-supervisor.log</string>
+</dict>
+</plist>
