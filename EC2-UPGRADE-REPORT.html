@@ -1,0 +1,502 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EC2 Sizing Review — Activity Monitor Dashboard</title>
+<style>
+  :root {
+    --ink: #16202e;
+    --muted: #5b6b7f;
+    --line: #dfe5ec;
+    --bg: #f4f6f9;
+    --card: #ffffff;
+    --brand: #1f4e79;
+    --accent: #2e75b6;
+    --good: #1e7a46;
+    --warn: #b26a00;
+    --bad: #b02a37;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 16px 64px;
+    background: var(--bg);
+    color: var(--ink);
+    font: 14px/1.6 "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  .sheet {
+    max-width: 940px;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 44px 52px 52px;
+  }
+
+  /* ---------- masthead ---------- */
+  .masthead {
+    border-bottom: 3px solid var(--brand);
+    padding-bottom: 18px;
+    margin-bottom: 26px;
+  }
+  .eyebrow {
+    font-size: 11px; letter-spacing: .14em; text-transform: uppercase;
+    color: var(--accent); font-weight: 700; margin-bottom: 8px;
+  }
+  h1 { font-size: 27px; line-height: 1.25; margin: 0 0 6px; color: var(--brand); }
+  .subtitle { color: var(--muted); font-size: 14px; margin: 0; }
+
+  .meta {
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+    margin-top: 22px;
+  }
+  .meta div { font-size: 12px; }
+  .meta .k { color: var(--muted); text-transform: uppercase; letter-spacing: .07em; font-size: 10px; font-weight: 700; }
+  .meta .v { color: var(--ink); font-weight: 600; margin-top: 3px; }
+
+  h2 {
+    font-size: 16px; color: var(--brand); margin: 34px 0 12px;
+    padding-bottom: 7px; border-bottom: 1px solid var(--line);
+  }
+  h3 { font-size: 13.5px; margin: 20px 0 8px; color: var(--ink); }
+  p { margin: 0 0 12px; }
+
+  /* ---------- callout ---------- */
+  .callout {
+    background: #eef4fb; border: 1px solid #c9dcf0;
+    border-left: 4px solid var(--accent);
+    padding: 16px 20px; border-radius: 4px; margin: 18px 0;
+  }
+  .callout.verdict { background: #eef8f1; border-color: #bfe3cc; border-left-color: var(--good); }
+  .callout.risk { background: #fdf5ec; border-color: #f2ddc2; border-left-color: var(--warn); }
+  .callout h4 { margin: 0 0 7px; font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
+  .callout.verdict h4 { color: var(--good); }
+  .callout.risk h4 { color: var(--warn); }
+  .callout p:last-child { margin-bottom: 0; }
+
+  /* ---------- tables ---------- */
+  table { width: 100%; border-collapse: collapse; margin: 14px 0 6px; font-size: 13px; }
+  th, td { padding: 9px 11px; text-align: left; border-bottom: 1px solid var(--line); }
+  th {
+    background: #f0f3f7; color: var(--brand); font-size: 11px;
+    text-transform: uppercase; letter-spacing: .05em; font-weight: 700;
+    border-bottom: 2px solid var(--line);
+  }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tbody tr:nth-child(even) { background: #fafbfc; }
+  tr.pick { background: #eef8f1 !important; }
+  tr.pick td { font-weight: 600; }
+  .tag {
+    display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .05em;
+    text-transform: uppercase; padding: 2px 7px; border-radius: 10px; margin-left: 7px;
+    vertical-align: middle;
+  }
+  .tag.now { background: #eceff3; color: var(--muted); }
+  .tag.rec { background: var(--good); color: #fff; }
+  .tag.alt { background: var(--accent); color: #fff; }
+
+  .up   { color: var(--bad); font-weight: 700; }
+  .flat { color: var(--muted); }
+
+  /* ---------- KPI strip ---------- */
+  .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; margin: 20px 0; }
+  .kpi {
+    border: 1px solid var(--line); border-radius: 5px; padding: 15px 16px;
+    background: #fbfcfd;
+  }
+  .kpi .label { font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 700; }
+  .kpi .big { font-size: 24px; font-weight: 700; color: var(--brand); margin: 6px 0 2px; font-variant-numeric: tabular-nums; }
+  .kpi .sub { font-size: 11.5px; color: var(--muted); }
+
+  ul { margin: 0 0 14px; padding-left: 20px; }
+  li { margin-bottom: 6px; }
+  ol { margin: 0 0 14px; padding-left: 20px; }
+  li { margin-bottom: 7px; }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; }
+  .note { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+
+  .signoff {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 30px; margin-top: 34px;
+    padding-top: 22px; border-top: 2px solid var(--line);
+  }
+  .signoff .line { border-bottom: 1px solid #9aa7b5; height: 34px; margin-bottom: 7px; }
+  .signoff .cap { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+
+  footer { margin-top: 34px; padding-top: 16px; border-top: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+  footer ol { padding-left: 18px; }
+  footer li { margin-bottom: 4px; }
+
+  code { background: #eef1f5; padding: 1px 5px; border-radius: 3px; font-size: 12px; }
+
+  @media print {
+    body { background: #fff; padding: 0; }
+    .sheet { border: none; border-radius: 0; padding: 0; max-width: none; }
+    h2 { page-break-after: avoid; }
+    table, .kpi, .callout { page-break-inside: avoid; }
+    @page { size: A4; margin: 16mm 14mm; }
+  }
+  @media (max-width: 760px) {
+    .sheet { padding: 28px 22px; }
+    .meta, .kpis, .two, .signoff { grid-template-columns: 1fr; }
+    table { font-size: 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <div class="masthead">
+    <div class="eyebrow">Infrastructure Cost Review &middot; For Approval</div>
+    <h1>EC2 Instance Sizing Review — Activity Monitor Dashboard</h1>
+    <p class="subtitle">Capacity assessment and cost impact of moving the monitoring dashboard from <code>t3.small</code> to <code>t3.medium</code> or <code>t3.large</code>.</p>
+
+    <div class="meta">
+      <div><div class="k">Prepared for</div><div class="v">Management Approval</div></div>
+      <div><div class="k">Date</div><div class="v">22 December 2026</div></div>
+      <div><div class="k">Service</div><div class="v">Employee Activity Monitor</div></div>
+      <div><div class="k">Status</div><div class="v">Draft — awaiting decision</div></div>
+    </div>
+  </div>
+
+  <!-- ================= EXECUTIVE SUMMARY ================= -->
+  <h2>1. Executive Summary</h2>
+
+  <div class="callout verdict">
+    <h4>Recommendation</h4>
+    <p><strong>Approve an upgrade to <code>t3.medium</code>.</strong> It doubles server memory at an additional cost of
+    <strong>US&nbsp;$15.18 per month</strong> (US&nbsp;$182.21 per year) in <code>us-east-1</code>, or
+    <strong>US&nbsp;$16.35 per month</strong> (US&nbsp;$196.22 per year) in <code>ap-south-1</code> — a 100% increase on a
+    line item that is currently among the smallest in the environment.</p>
+    <p>Hold <code>t3.large</code> in reserve as a second step. It costs three times today's instance charge and is
+    unlikely to be needed once the memory pressure is relieved.</p>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi">
+      <div class="label">Current monthly cost</div>
+      <div class="big">$15.18</div>
+      <div class="sub">t3.small &middot; us-east-1 &middot; on-demand</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Proposed monthly cost</div>
+      <div class="big">$30.37</div>
+      <div class="sub">t3.medium &middot; us-east-1 &middot; on-demand</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Net increase</div>
+      <div class="big">+$15.18</div>
+      <div class="sub">+$182.21 per year &middot; +100%</div>
+    </div>
+  </div>
+
+  <p>The dashboard is failing under normal production load. The root cause is a <strong>memory constraint, not a CPU
+  constraint</strong>: the application keeps its entire database in RAM. <code>t3.small</code> provides only
+  <strong>2&nbsp;GiB</strong> of memory in total, shared between the operating system, the Node.js process and every
+  screenshot written in the last two minutes. Upgrading is therefore the correct first response — it addresses the
+  actual failure mode directly, requires no code change, and can be reversed in minutes.</p>
+
+  <!-- ================= CURRENT STATE ================= -->
+  <h2>2. Current State and Problem Statement</h2>
+
+  <table>
+    <thead>
+      <tr><th style="width:34%;">Dimension</th><th>Observed</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Instance</td><td><code>t3.small</code> — 2 vCPU, 2 GiB memory, burstable</td></tr>
+      <tr><td>Devices connected at any time</td><td>~15 concurrent</td></tr>
+      <tr><td>Devices in total</td><td>~30</td></tr>
+      <tr><td>Screenshot ingestion</td><td>One capture per device every 2 minutes</td></tr>
+      <tr><td>Implied screenshot volume</td><td>Up to ~10,800 images/day at 15 concurrent; ~21,600/day if all 30 report</td></tr>
+      <tr><td>Symptom</td><td>Dashboard crashes every few seconds and restarts</td></tr>
+      <tr><td>User impact</td><td>Intermittent login failures, missing timeline data, screenshots not visible</td></tr>
+    </tbody>
+  </table>
+
+  <h3>Why the server is crashing</h3>
+  <p>The dashboard uses an in-memory SQLite engine. Every read loads the database into the process heap, and every write
+  re-serialises the <em>entire</em> database back to disk. Combined with a 2&nbsp;GiB ceiling, this creates three
+  compounding pressures:</p>
+  <ol>
+    <li><strong>Heap exhaustion.</strong> The database grows daily while memory does not. Once the Node.js heap and the
+    resident database exceed the available RAM, the Linux OOM killer terminates the process — which appears to the user
+    as an instant crash.</li>
+    <li><strong>Write amplification.</strong> Each flush rewrites the whole file. At 15+ devices reporting activity and
+    screenshots every two minutes, the flush frequency is high and the cost per flush grows with database size.</li>
+    <li><strong>Checkpoint churn.</strong> The <code>t3</code> family is burstable. Sustained I/O above the baseline
+    consumes CPU credits; once exhausted, the instance throttles, flushes take longer, and the failure cycle
+    accelerates.</li>
+  </ol>
+
+  <div class="callout risk">
+    <h4>Important qualification</h4>
+    <p>Upsizing relieves the symptom and is the right immediate action, but it does not remove the underlying
+    architecture: memory consumption will keep growing with data volume. A database change (see Section 6) is the
+    durable fix and should be planned alongside, not instead of, this upgrade.</p>
+  </div>
+
+  <!-- ================= OPTIONS ================= -->
+  <h2>3. Options Considered</h2>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Option — us-east-1</th>
+        <th class="num">vCPU</th>
+        <th class="num">Memory</th>
+        <th class="num">CPU baseline</th>
+        <th class="num">$/hour</th>
+        <th class="num">$/month</th>
+        <th class="num">$/year</th>
+        <th class="num">Change vs now</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>t3.small</strong> <span class="tag now">Current</span></td>
+        <td class="num">2</td><td class="num">2 GiB</td><td class="num">20%</td>
+        <td class="num">0.0208</td><td class="num">15.18</td><td class="num">182.21</td>
+        <td class="num flat">—</td>
+      </tr>
+      <tr class="pick">
+        <td><strong>t3.medium</strong> <span class="tag rec">Recommended</span></td>
+        <td class="num">2</td><td class="num">4 GiB</td><td class="num">20%</td>
+        <td class="num">0.0416</td><td class="num">30.37</td><td class="num">364.42</td>
+        <td class="num up">+$15.18/mo<br>+100%</td>
+      </tr>
+      <tr>
+        <td><strong>t3.large</strong> <span class="tag alt">Fallback</span></td>
+        <td class="num">2</td><td class="num">8 GiB</td><td class="num">30%</td>
+        <td class="num">0.0832</td><td class="num">60.74</td><td class="num">728.83</td>
+        <td class="num up">+$45.55/mo<br>+300%</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">Prices: AWS on-demand list price, Linux, US East (N. Virginia) <code>us-east-1</code>, as published
+  20–21 December 2026. Monthly figures use AWS's standard 730 hours; annual figures use 8,760 hours. EBS storage,
+  S3 and data-transfer charges are billed separately and are <em>not</em> affected by this change.</p>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Option — ap-south-1</th>
+        <th class="num">$/hour</th>
+        <th class="num">$/month</th>
+        <th class="num">$/year</th>
+        <th class="num">Change vs now</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><strong>t3.small</strong> <span class="tag now">Current</span></td>
+        <td class="num">0.0224</td><td class="num">16.35</td><td class="num">196.22</td>
+        <td class="num flat">—</td>
+      </tr>
+      <tr class="pick">
+        <td><strong>t3.medium</strong> <span class="tag rec">Recommended</span></td>
+        <td class="num">0.0448</td><td class="num">32.70</td><td class="num">392.45</td>
+        <td class="num up">+$16.35/mo<br>+100%</td>
+      </tr>
+      <tr>
+        <td><strong>t3.large</strong> <span class="tag alt">Fallback</span></td>
+        <td class="num">0.0896</td><td class="num">65.41</td><td class="num">784.90</td>
+        <td class="num up">+$49.06/mo<br>+300%</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="note">Same options priced for Asia Pacific (Mumbai) <code>ap-south-1</code>, which is approximately 8%
+  more expensive than <code>us-east-1</code>. Use the table matching the region the instance actually runs in — the
+  console shows this as <em>Region</em> on the instance summary page.</p>
+
+  <h3>What does not change</h3>
+  <ul>
+    <li><strong>vCPU count stays at 2</strong> across all three options. <code>t3.large</code> buys memory and a higher
+    CPU baseline, not more cores. If the problem were CPU-bound rather than memory-bound, moving to
+    <code>t3.large</code> would not help much — the available evidence points to memory.</li>
+    <li><strong>EBS volume and its cost</strong> — resizing keeps the existing volume and all data intact.</li>
+    <li><strong>Screenshot storage cost, data transfer, and static IP</strong> — unchanged.</li>
+    <li><strong>Network performance ceiling</strong> — all three are rated up to 5&nbsp;Gbps.</li>
+  </ul>
+
+  <!-- ================= COST IMPACT ================= -->
+  <h2>4. Cost Impact Summary</h2>
+
+  <div class="two">
+    <div>
+      <h3>Scenario A — us-east-1</h3>
+      <table>
+        <thead><tr><th>Plan</th><th class="num">Per month</th><th class="num">Per year</th></tr></thead>
+        <tbody>
+          <tr><td>Today (t3.small)</td><td class="num">$15.18</td><td class="num">$182.21</td></tr>
+          <tr class="pick"><td>t3.medium</td><td class="num">$30.37</td><td class="num">$364.42</td></tr>
+          <tr><td>t3.large</td><td class="num">$60.74</td><td class="num">$728.83</td></tr>
+        </tbody>
+      </table>
+      <p class="note"><strong>Increase for t3.medium: +$15.18/month, +$182.21/year.</strong><br>
+      Increase for t3.large: +$45.55/month, +$546.62/year.</p>
+    </div>
+    <div>
+      <h3>Scenario B — ap-south-1</h3>
+      <table>
+        <thead><tr><th>Plan</th><th class="num">Per month</th><th class="num">Per year</th></tr></thead>
+        <tbody>
+          <tr><td>Today (t3.small)</td><td class="num">$16.35</td><td class="num">$196.22</td></tr>
+          <tr class="pick"><td>t3.medium</td><td class="num">$32.70</td><td class="num">$392.45</td></tr>
+          <tr><td>t3.large</td><td class="num">$65.41</td><td class="num">$784.90</td></tr>
+        </tbody>
+      </table>
+      <p class="note"><strong>Increase for t3.medium: +$16.35/month, +$196.22/year.</strong><br>
+      Increase for t3.large: +$49.06/month, +$588.67/year.</p>
+    </div>
+  </div>
+
+  <p><strong>Scale of the increase in context.</strong> The proposed <code>t3.medium</code> adds roughly
+  <strong>US&nbsp;$182–196 per year</strong>. Against a dashboard that is currently unavailable for significant parts
+  of the working day, this is a low-cost remedy: the annual increase is less than the cost of a single day of
+  unplanned downtime for a 30-device monitoring estate.</p>
+
+  <!-- ================= RECOMMENDATION ================= -->
+  <h2>5. Recommendation and Rationale</h2>
+
+  <table>
+    <thead>
+      <tr><th style="width:16%;">Criterion</th><th>t3.medium</th><th>t3.large</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Addresses the failure</td><td>Yes — doubles memory to 4 GiB</td><td>Yes — quadruples memory to 8 GiB</td></tr>
+      <tr><td>Headroom for 12 months</td><td>Good, if data growth is managed</td><td>Ample</td></tr>
+      <tr><td>Annual cost increase</td><td class="num"><strong>+$182</strong></td><td class="num up">+$547</td></tr>
+      <tr><td>Over-provisioning risk</td><td>Low</td><td>Medium — may pay for unused capacity</td></tr>
+      <tr><td>Reversibility</td><td colspan="2">Both are reversible in minutes at no charge</td></tr>
+    </tbody>
+  </table>
+
+  <div class="callout">
+    <h4>Proposed path</h4>
+    <p><strong>Step 1 (now):</strong> resize to <code>t3.medium</code>. Observe for 2–4 weeks.<br>
+    <strong>Step 2 (only if required):</strong> resize to <code>t3.large</code> if memory still approaches the ceiling
+    — an additional <strong>+$30.37/month</strong> over <code>t3.medium</code>.<br>
+    <strong>Step 3 (parallel, no cost):</strong> migrate the database off the in-memory engine and move screenshots to
+    S3. Both are already supported by the application and would likely allow the service to settle at
+    <code>t3.medium</code> permanently, or even return to <code>t3.small</code>.</p>
+  </div>
+
+  <p><strong>Why not go straight to <code>t3.large</code>?</strong> Because the step from 2&nbsp;GiB to 4&nbsp;GiB
+  addresses the identified failure mode, whereas the step from 4&nbsp;GiB to 8&nbsp;GiB mainly buys insurance. Paying
+  three times the current instance price to solve a problem that a doubling of memory solves is difficult to justify
+  on cost-efficiency grounds, and the difference is recoverable later within minutes if evidence warrants it.</p>
+
+  <!-- ================= COST OPTIMISATION ================= -->
+  <h2>6. Cost Optimisation Available</h2>
+  <p>If a longer commitment is acceptable, the effective rate drops materially. These options apply to whichever size
+  is chosen and do not affect performance.</p>
+
+  <table>
+    <thead>
+      <tr><th>Commitment</th><th class="num">t3.medium $/hr</th><th class="num">Per month</th><th class="num">Per year</th><th class="num">Saving</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>On-demand, no commitment — <em>current model</em></td><td class="num">0.0416</td><td class="num">30.37</td><td class="num">364.42</td><td class="num flat">—</td></tr>
+      <tr><td>1-year Compute Savings Plan / Reserved Instance, no upfront</td><td class="num">~0.025</td><td class="num">~18.25</td><td class="num">~219.00</td><td class="num">~40%</td></tr>
+      <tr><td>3-year Compute Savings Plan, no upfront</td><td class="num">~0.017</td><td class="num">~12.41</td><td class="num">~148.92</td><td class="num">~59%</td></tr>
+    </tbody>
+  </table>
+  <p class="note">Approximate <code>us-east-1</code> rates from AWS's published t3 pricing; confirm exact figures in the
+  AWS console before purchase. Note the trade-off: a <strong>1-year commitment on <code>t3.medium</code> costs about
+  US&nbsp;$219 per year</strong> — still 40% below on-demand <code>t3.medium</code> (US&nbsp;$364), but roughly
+  US&nbsp;$37 more per year than today's on-demand <code>t3.small</code> (US&nbsp;$182), in exchange for double the
+  memory. A <strong>3-year commitment costs about US&nbsp;$149 per year — less than the service pays today</strong>,
+  though it locks the size in. Both are worth revisiting once the correct size has been confirmed stable for a few
+  weeks.</p>
+
+  <h3>Engineering actions that reduce cost further</h3>
+  <ul>
+    <li><strong>Move screenshots to S3.</strong> The application already supports <code>STORAGE_PROVIDER=s3</code>.
+    At ~10,800–21,600 images per day, keeping them on the root EBS volume is the largest avoidable I/O and storage
+    cost in this system.</li>
+    <li><strong>Replace the in-memory database.</strong> A drop-in MongoDB backend
+    (<code>DB_PROVIDER=mongodb</code>) removes the whole-database-in-RAM pattern and the full-file rewrite on every
+    flush — directly eliminating the cause of the crashes rather than containing it.</li>
+    <li><strong>Extend the screenshot interval</strong> from 2 minutes to 5 minutes if the business does not need
+    two-minute granularity: a 60% reduction in image volume at no cost.</li>
+    <li><strong>Enable CloudWatch alarms</strong> on memory and CPU so the next sizing decision is made from data
+    rather than from an outage.</li>
+  </ul>
+
+  <!-- ================= MIGRATION ================= -->
+  <h2>7. Migration Plan</h2>
+  <p>Resizing is an in-place operation. No data is lost and no re-provisioning is required.</p>
+  <ol>
+    <li><strong>Note the public IP address</strong> shown on the instance summary. If it is not an Elastic IP, convert
+    it to one before stopping — otherwise the address may change on restart and every agent's configured dashboard URL
+    would need updating.</li>
+    <li><strong>Snapshot</strong> the EBS root volume (EC2 console → EBS → Snapshots → Create). Cost: a few cents;
+    recovery time if needed: minutes. Optional but recommended.</li>
+    <li><strong>Stop</strong> the instance (Stop, not Terminate — all data on the volume is preserved).</li>
+    <li><strong>Change instance type</strong> → <code>t3.medium</code> → Save.</li>
+    <li><strong>Start</strong> the instance and confirm the dashboard answers at the usual address.</li>
+    <li><strong>Verify:</strong> agents reconnect, screenshots resume, login works, and the crash loop has stopped.</li>
+    <li><strong>Observe for 2–4 weeks</strong> using CloudWatch memory/CPU metrics before deciding on Step 2.</li>
+  </ol>
+  <p><strong>Estimated downtime: 2–5 minutes.</strong> Best performed outside working hours. Total one-off cost: none.</p>
+
+  <h3>Risks and mitigations</h3>
+  <table>
+    <thead><tr><th style="width:30%;">Risk</th><th>Mitigation</th></tr></thead>
+    <tbody>
+      <tr><td>Public IP address changes on restart</td><td>Convert to an Elastic IP before stopping; agents and the
+      firewall rules then keep working unchanged</td></tr>
+      <tr><td>Screenshots or history lost</td><td>EBS volume and all data are preserved across a resize; take a
+      snapshot first as insurance</td></tr>
+      <tr><td>Crashes continue after upgrade</td><td>Indicates a non-memory cause; escalate to the database migration
+      (Section 6) rather than sizing further</td></tr>
+      <tr><td>CPU throttling on the burstable family</td><td>Monitor the CPU credit balance; if it is being depleted,
+      either move up a size (higher baseline) or switch to a non-burstable family such as <code>m7i</code></td></tr>
+    </tbody>
+  </table>
+
+  <!-- ================= APPROVAL ================= -->
+  <h2>8. Approval Requested</h2>
+  <p>Approval is sought to resize the production EC2 instance from <code>t3.small</code> to <code>t3.medium</code>,
+  at an incremental cost of <strong>US&nbsp;$15.18 per month (US&nbsp;$182.21 per year)</strong> in
+  <code>us-east-1</code>, or <strong>US&nbsp;$16.35 per month (US&nbsp;$196.22 per year)</strong> in
+  <code>ap-south-1</code>, effective immediately, with a review after four weeks.</p>
+
+  <div class="signoff">
+    <div>
+      <div class="line"></div>
+      <div class="cap">Requested by (Technical)</div>
+      <div class="line" style="margin-top:22px;"></div>
+      <div class="cap">Date</div>
+    </div>
+    <div>
+      <div class="line"></div>
+      <div class="cap">Approved by (Management)</div>
+      <div class="line" style="margin-top:22px;"></div>
+      <div class="cap">Date</div>
+    </div>
+  </div>
+
+  <footer>
+    <strong>Sources and basis of figures</strong>
+    <ol>
+      <li>Amazon EC2 on-demand pricing, US East (N. Virginia) <code>us-east-1</code>, Linux — AWS Price List published
+      14 and 21 December 2026: t3.small $0.0208/hr, t3.medium $0.0416/hr, t3.large $0.0832/hr.</li>
+      <li>Amazon EC2 on-demand pricing, Asia Pacific (Mumbai) <code>ap-south-1</code>, Linux — AWS Price List published
+      19 December 2026: t3.small $0.0224/hr, t3.medium $0.0448/hr, t3.large $0.0896/hr.</li>
+      <li>Amazon EC2 T3 instance specifications (vCPU, memory, baseline CPU performance, network and EBS burst
+      bandwidth), aws.amazon.com/ec2/instance-types/t3.</li>
+      <li>Monthly figures = hourly rate &times; 730 hours; annual figures = hourly rate &times; 8,760 hours, per AWS
+      billing convention.</li>
+      <li>Reserved / Savings Plan rates are indicative published list rates for a 1-year and 3-year no-upfront
+      commitment and must be confirmed in the AWS console before purchase.</li>
+      <li>Workload figures (15 concurrent of 30 devices, screenshots every 2 minutes) as supplied by the service owner.</li>
+      <li>Prices exclude applicable taxes. All figures in US dollars.</li>
+    </ol>
+  </footer>
+
+</div>
+</body>
+</html>
