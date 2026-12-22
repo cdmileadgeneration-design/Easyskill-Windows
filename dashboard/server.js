@@ -838,6 +838,28 @@ process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 process.on('exit', () => { try { if (db && db.name === 'sqlite') db.close(); } catch (e) {} });
 
+// A single rejected promise or bad request used to take the whole dashboard
+// down, which is what turned one flaky agent batch into an outage. Log it and
+// keep serving instead. If errors keep arriving faster than the process can
+// absorb them, hand over to the supervisor (pm2 / systemd Restart=always) for a
+// clean start rather than limping along half-broken.
+const crashGuard = { windowStart: Date.now(), count: 0 };
+function survive(where, err) {
+  const msg = err && (err.stack || err.message) || String(err);
+  console.error(`[FATAL] ${where}: ${msg}`);
+  const now = Date.now();
+  if (now - crashGuard.windowStart > 60000) {
+    crashGuard.windowStart = now;
+    crashGuard.count = 0;
+  }
+  if (++crashGuard.count > 20) {
+    console.error(`[FATAL] ${crashGuard.count} failures in 60s - exiting for a supervised restart`);
+    process.exit(1);
+  }
+}
+process.on('uncaughtException', (err) => survive('uncaughtException', err));
+process.on('unhandledRejection', (reason) => survive('unhandledRejection', reason));
+
 if (require.main === module) {
   start().catch((err) => {
     console.error('[Dashboard] Failed to start:', err.message);

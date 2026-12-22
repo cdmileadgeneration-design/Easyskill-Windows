@@ -1,0 +1,50 @@
+# systemd unit for the Easyskill Activity Monitor dashboard.
+#
+# Install (adjust the two CHANGE ME lines first):
+#   sudo cp dashboard/easyskill-dashboard.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now easyskill-dashboard
+#   journalctl -u easyskill-dashboard -f
+#
+# Without a unit like this, a crash leaves the dashboard down until someone
+# notices. Restart=always brings it back automatically.
+
+[Unit]
+Description=Easyskill Activity Monitor Dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+
+# CHANGE ME: the account that owns the checkout (ec2-user, ubuntu, admin, ...).
+User=ec2-user
+# CHANGE ME: where the repository lives on this instance.
+WorkingDirectory=/opt/easyskill/dashboard
+
+ExecStart=/usr/bin/node --max-old-space-size=1400 server.js
+Environment=NODE_ENV=production
+# The dashboard reads the root .env itself; uncomment only if you also want
+# systemd to export those values into the service environment.
+# EnvironmentFile=-/opt/easyskill/.env
+
+# Stay up: restart after any exit. StartLimitIntervalSec=0 disables the default
+# "give up after 5 quick failures" behaviour, so a genuinely broken service
+# keeps retrying every 5 s instead of going dark.
+Restart=always
+RestartSec=5
+StartLimitIntervalSec=0
+
+# Cap total process memory. This is the guard that matters: sql.js runs as WASM,
+# so the database sits outside the V8 heap and --max-old-space-size cannot see
+# it. Hitting MemoryMax kills the cgroup cleanly and Restart=always recycles it,
+# rather than letting the kernel OOM-kill the process halfway through writing
+# the database file. Raise this if you upsize the instance.
+MemoryMax=1600M
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=easyskill-dashboard
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,8 @@
   "description": "Centralized employee monitoring dashboard (REST API + web UI)",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js",
+    "start": "node --max-old-space-size=1400 server.js",
+    "start:plain": "node server.js",
     "dev": "nodemon server.js",
     "set-password": "node set-password.js",
     "check-config": "node check-config.js",

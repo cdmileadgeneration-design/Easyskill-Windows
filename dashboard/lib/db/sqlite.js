@@ -30,13 +30,20 @@ function create(cfg, shared) {
 
   // --- persistence ---------------------------------------------------------
   // sql.js keeps the database in memory, so a flush exports and rewrites the
-  // WHOLE file. Saving on every insert made a flush cost grow with database
-  // size: each agent batch (every 10 s) and each heartbeat blocked the event
-  // loop for hundreds of milliseconds, which queued every dashboard request.
+  // WHOLE file. Every flush therefore costs memory proportional to the database
+  // size (the export buffer is allocated on top of the resident copy) and
+  // blocks the event loop while it is written. Saving on every insert made
+  // both costs grow with database size: each agent batch (every 10 s) and each
+  // heartbeat could stall the server for hundreds of milliseconds, which queued
+  // every dashboard request.
+  //
   // Writes are now coalesced and the file is rewritten at most once per
-  // MIN_FLUSH_MS; a few seconds of data can be lost on a hard kill, and the
-  // agent simply resends what the server never acknowledged.
-  const MIN_FLUSH_MS = 5000;
+  // MIN_FLUSH_MS. On a small instance this is the single biggest lever: going
+  // from 5 s to 30 s cuts the number of full-file exports by 6x, which is what
+  // was pushing the process into the kernel OOM killer. A hard kill can lose up
+  // to MIN_FLUSH_MS of data, and the agent simply resends what the server never
+  // acknowledged.
+  const MIN_FLUSH_MS = 30000;
 
   function persist(immediate = false) {
     dirty = true;
