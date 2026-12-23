@@ -105,25 +105,8 @@ function powershell(script, params, timeoutMs = 20000) {
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, ...params],
       { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 },
       (err, stdout, stderr) => {
-        if (!err) {
-          resolve(stdout.trim());
-          return;
-        }
-        // Report why the script failed instead of the whole command line: the
-        // command line is identical on every retry and hides the actual cause.
-        const name = String(script).split(/[\\/]/).pop();
-        const detail = String(stderr || "")
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(-2)
-          .join(' ')
-          .slice(0, 300);
-        if (detail) {
-          reject(new Error(name + ': ' + detail));
-          return;
-        }
-        reject(new Error(name + ' exited with code ' + err.code + (err.killed ? ' (timed out)' : '')));
+        if (err) return reject(new Error(stderr || err.message));
+        resolve(stdout.trim());
       }
     );
   });
@@ -228,12 +211,7 @@ async function reconcile() {
 
     const alive = [...workers.values()].some((w) => w.session === s.sessionId);
     if (!alive) {
-      try {
-        await launchAgent(s);
-      } catch (e) {
-        status.lastError = `launch ${s.user}@${s.sessionId}: ${e.message}`;
-        log(`launch failed for ${s.user} (session ${s.sessionId}): ${e.message}`);
-      }
+      await launchAgent(s);
     }
   }
 
@@ -352,19 +330,6 @@ function post(endpoint, body) {
 }
 
 let heartbeatFailed = 0;
-let heartbeatOk = false;
-
-// Turns the raw transport error into what the operator has to fix. Without
-// this a rejected key and an unreachable server look identical in the log.
-function heartbeatHint(message) {
-  if (/HTTP 40[13]/.test(message)) return ' - the dashboard rejected the agent key; copy the current key from the dashboard into config.json';
-  if (/HTTP 5\d\d/.test(message)) return ' - the dashboard answered with a server error; check the dashboard log';
-  if (/ENOTFOUND|EAI_AGAIN/.test(message)) return ' - the server name does not resolve (DNS or wrong serverUrl)';
-  if (/ECONNREFUSED/.test(message)) return ' - nothing is listening there; check serverUrl';
-  if (/timeout|ETIMEDOUT|ECONNRESET/i.test(message)) return ' - the request timed out; outbound traffic is probably filtered';
-  return '';
-}
-
 async function sendHeartbeat() {
   try {
     await post('/api/agent/heartbeat', {
@@ -377,14 +342,10 @@ async function sendHeartbeat() {
       heartbeatFailed = 0;
       log('heartbeat restored');
     }
-    if (!heartbeatOk) {
-      heartbeatOk = true;
-      log(`heartbeat ok - "${config.machineName}" is visible on the dashboard`);
-    }
   } catch (e) {
     heartbeatFailed++;
     if (heartbeatFailed === 1 || heartbeatFailed % 10 === 0) {
-      log(`heartbeat failed: ${e.message}${heartbeatHint(e.message)}`);
+      log(`heartbeat failed: ${e.message}`);
     }
   }
 }
@@ -414,36 +375,6 @@ function spawnSupervisor() {
   }
 }
 
-// Everything the agent needs in order to be useful. Logged once at start so a
-// broken install says what is wrong instead of simply never appearing online.
-function preflight() {
-  const problems = [];
-  try {
-    const u = new URL(config.serverUrl);
-    if (!/^https?:$/.test(u.protocol)) problems.push(`serverUrl must be http or https (got ${config.serverUrl})`);
-  } catch (e) {
-    problems.push(`serverUrl is not a valid URL (${config.serverUrl})`);
-  }
-  if (!config.agentKey) problems.push('agentKey is empty - every request will be rejected');
-  if (!config.machineName) problems.push('machineName is empty - the PC has no name on the dashboard');
-  if (!fs.existsSync(PS_PATH)) {
-    problems.push(`missing ${PS_PATH} - user sessions cannot be listed, so no agent will start`);
-  }
-  try {
-    const probe = path.join(__dirname, `.write-test-${process.pid}`);
-    fs.writeFileSync(probe, 'x');
-    fs.unlinkSync(probe);
-  } catch (e) {
-    problems.push(`install folder is not writable (${e.message})`);
-  }
-  if (!problems.length) {
-    log('preflight: configuration ok');
-    return true;
-  }
-  for (const problem of problems) log(`preflight FAILED: ${problem}`);
-  return false;
-}
-
 async function main() {
   if (once) {
     // Keeper safety net (runs every minute): nothing running -> bring the
@@ -462,15 +393,10 @@ async function main() {
   writeLock();
 
   log(`supervisor v${SUPERVISOR_VERSION} starting (node ${process.version})`);
-  log(`machine: ${config.machineName}  server: ${config.serverUrl}  agent: ${AGENT_VERSION}`);
-  preflight();
+  log(`machine: ${config.machineName}  server: ${config.serverUrl}`);
 
   await sendHeartbeat();
-  try {
-    await reconcile();
-  } catch (e) {
-    log(`reconcile error: ${e.message}`);
-  }
+  await reconcile();
 
   const pollTimer = setInterval(() => {
     reconcile().catch((e) => log(`reconcile error: ${e.message}`));

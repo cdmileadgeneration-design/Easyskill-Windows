@@ -36,8 +36,7 @@
 
   Unattended / mass deployment (no prompts):
       powershell -ExecutionPolicy Bypass -File deploy.ps1 -NonInteractive `
-                  -ServerUrl "http://3.111.38.240" -AgentKey "XXXX" `
-                  -MachineName "PC-NAME" `
+                  -ServerUrl "https://your-server.onrender.com" -AgentKey "XXXX" `
                   -SetUninstallPassword "ChooseAKeptSecret"
 
   Tamper resistance:
@@ -49,15 +48,12 @@
 #>
 
 
-    [CmdletBinding()]
+[CmdletBinding()]
 param(
     [string]$ServerUrl = '',
     [string]$AgentKey = '',
-    # Name shown on the dashboard for this PC. Empty = prompt (interactive)
-    # or fall back to the Windows computer name (non-interactive).
-    [string]$MachineName = '',
     [string]$InstallDir = '',
-    [int]$ScreenshotIntervalSec = 60,
+    [int]$ScreenshotIntervalSec = 300,
     [switch]$DisableScreenshots,
     [switch]$NonInteractive,
     [switch]$Status,
@@ -80,40 +76,10 @@ $KeepTaskName = 'AgentKeeper'
 $SUPERVISOR_STARTUP_DELAY_SEC = 20
 
 function Say($msg)  { Write-Host $msg }
-function Step($msg) { Write-Host "==> $msg  [$(Get-Date -Format 'HH:mm:ss')]" -ForegroundColor Cyan }
-
-# A prompt that says out loud that it is waiting: a technician who misses the
-# question reads a silent window as a hung installer.
-function Ask($prompt) {
-    Write-Host ''
-    Write-Host '  -- waiting for your input (type an answer, or press Enter) --' -ForegroundColor Magenta
-    return Read-Host $prompt
-}
+function Step($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Ok($msg)   { Write-Host "  [OK] $msg" -ForegroundColor Green }
 function Warn($msg) { Write-Host "  [!] $msg" -ForegroundColor Yellow }
 function Fail($msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red }
-
-# ---------------------------------------------------------------------------
-# install log
-# ---------------------------------------------------------------------------
-# Every run writes a timestamped transcript. When an install looks "stuck" on a
-# technician's PC, the last line in this file names the exact step it stopped
-# in, so nobody has to guess - or reproduce it - to find out.
-$script:InstallLogPath = Join-Path $env:ProgramData 'EasyskillMonitor\install.log'
-
-function Start-InstallLog {
-    try {
-        $dir = Split-Path -Parent $script:InstallLogPath
-        if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
-        # Keep it small: an install only needs its own run, not a year of them.
-        if ((Test-Path $script:InstallLogPath) -and ((Get-Item $script:InstallLogPath).Length -gt 2MB)) {
-            Move-Item $script:InstallLogPath "$($script:InstallLogPath).old" -Force -ErrorAction SilentlyContinue
-        }
-        Start-Transcript -Path $script:InstallLogPath -Append -Force | Out-Null
-    } catch { }
-}
-
-function Stop-InstallLog { try { Stop-Transcript | Out-Null } catch { } }
 
 # ---------------------------------------------------------------------------
 # uninstall password  (salted SHA-256 - the plaintext is never written to disk)
@@ -245,19 +211,11 @@ function Install-NodePortable {
     param([string]$TargetDir)
 
     Step 'Node.js not found - installing a portable copy'
-    Warn 'This downloads Node.js and then runs npm - it needs internet and can take several minutes.'
     $runtime = Join-Path $TargetDir 'runtime'
     $nodeDir = Join-Path $runtime 'node'
 
     $arch = 'x64'
     if ($env:PROCESSOR_ARCHITECTURE -match 'ARM64') { $arch = 'arm64' }
-
-    # Older Windows images still default to TLS 1.0, which nodejs.org rejects -
-    # the download then dies instead of working.
-    try {
-        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor `
-            [Net.SecurityProtocolType]::Tls12
-    } catch { }
 
     $index = Invoke-RestMethod 'https://nodejs.org/dist/index.json' -UseBasicParsing -TimeoutSec 60
     $rel = $index | Where-Object { $_.lts -and $_.lts -ne $false } | Select-Object -First 1
@@ -270,13 +228,7 @@ function Install-NodePortable {
         New-Item -ItemType Directory -Force -Path $runtime | Out-Null
         $url = "https://nodejs.org/dist/$ver/node-$ver-win-$arch.zip"
         Say "  Downloading $url"
-        Say '  (roughly 30 MB - a slow link can take a few minutes)'
-        try {
-            Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 300
-        } catch {
-            throw "Could not download Node.js from nodejs.org ($($_.Exception.Message)). " +
-                  'Install Node.js first, or deploy the bundled dist\ build so no runtime is needed.'
-        }
+        Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 600
     }
 
     $tmp = Join-Path $runtime '_extract'
@@ -302,15 +254,13 @@ function Read-Json($path) {
 }
 
 function Write-AgentConfig {
-    param([string]$Path, [string]$Server, [string]$Key, [string]$Machine, [int]$ShotInterval, [bool]$Shots,
+    param([string]$Path, [string]$Server, [string]$Key, [int]$ShotInterval, [bool]$Shots,
           [System.Collections.IDictionary]$Security = $null)
-
-    if (-not $Machine) { $Machine = $env:COMPUTERNAME }
 
     $cfg = [ordered]@{
         serverUrl            = $Server
         agentKey             = $Key
-        machineName          = $Machine
+        machineName          = $env:COMPUTERNAME
         sendInterval         = 10000
         batchSize            = 50
         maxQueue             = 50000
@@ -386,28 +336,6 @@ function Register-AgentTasks {
     Ok "Task registered: $TaskPath$KeepTaskName  (every 1 min safety net)"
 }
 
-# The keeper fires every 60 s and restarts the supervisor. During an update it
-# would relaunch the agent in the middle of the file copy / ACL pass, holding
-# files open and fighting the installer. Pause just the keeper (one minute of
-# protection), never the supervisor task, so monitoring carries on even if the
-# install dies halfway.
-function Suspend-Keeper {
-    try {
-        if (Get-ScheduledTask -TaskName $KeepTaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue) {
-            Disable-ScheduledTask -TaskName $KeepTaskName -TaskPath $TaskPath -ErrorAction Stop | Out-Null
-            Say '  Keeper task paused while files are replaced'
-        }
-    } catch { }
-}
-
-function Resume-Keeper {
-    try {
-        if (Get-ScheduledTask -TaskName $KeepTaskName -TaskPath $TaskPath -ErrorAction SilentlyContinue) {
-            Enable-ScheduledTask -TaskName $KeepTaskName -TaskPath $TaskPath -ErrorAction Stop | Out-Null
-        }
-    } catch { }
-}
-
 function Remove-AgentTasks {
     foreach ($t in @($SupTaskName, $KeepTaskName)) {
         try {
@@ -441,8 +369,6 @@ function Install-AgentFiles {
 
     # --- single-file build (preferred): one exe, no runtime, no node_modules ---
     if ($script:BundledExe) {
-        $mb = [int]($script:BundledExe.Length / 1MB)
-        Say "  Copying $($script:BundledExe.Name) (${mb} MB) - antivirus may scan it, this can take a moment"
         Copy-Item $script:BundledExe.FullName (Join-Path $Dst $script:BundledExe.Name) -Force
         Ok "Bundled executable: $($script:BundledExe.Name)"
 
@@ -560,20 +486,14 @@ function Lock-AgentFolder {
     # SYSTEM, and nobody else may change their DACL. takeown runs with
     # SeBackupPrivilege, so it works even on a file we cannot open. /A hands
     # ownership to the Administrators group so Set-Acl can then write.
-    Say "  Taking ownership of $Dir (recursive)"
     $tk = & takeown.exe /F $Dir /R /A /D Y 2>&1 | ForEach-Object { "$_" }
     $tkFail = @($tk | Where-Object { $_ -match 'ERROR|denied' })
     if ($tkFail.Count) { Warn "takeown could not complete on $($tkFail.Count) path(s)" }
 
     $stateFull = [IO.Path]::GetFullPath((Join-Path $Dir 'state'))
     $items = @($Dir) + @(Get-ChildItem $Dir -Recurse -Force -ErrorAction SilentlyContinue)
-    if ($items.Count -gt 200) { Say "  $($items.Count) paths to re-permission - this can take a minute" }
-    $secured = 0; $failed = 0; $seen = 0
+    $secured = 0; $failed = 0
     foreach ($it in $items) {
-        $seen++
-        # Say something every so often: a silent ACL walk over thousands of
-        # node_modules files is indistinguishable from a hung installer.
-        if (($seen % 200) -eq 0) { Say "  ... $seen / $($items.Count) paths" }
         $p = if ($it -is [string]) { $it } else { $it.FullName }
         # Only state\ may be written by the employee; everything else is
         # read+execute for them and they cannot create, change or delete it.
@@ -659,7 +579,7 @@ function Invoke-NpmInstall {
 
     Push-Location $WorkDir
     try {
-        & $npm install --omit=dev --no-audit --no-fund --loglevel=error --fetch-timeout=60000 2>&1 |
+        & $npm install --omit=dev --no-audit --no-fund --loglevel=error 2>&1 |
             ForEach-Object { "$_" } | Select-Object -Last 15 |
             ForEach-Object { Say "    $_" }
         if ($LASTEXITCODE -eq 0) {
@@ -894,17 +814,6 @@ Say '========================================================'
 Say '  Easyskill Windows Monitoring Agent - Deploy'
 Say '========================================================'
 Say ''
-Start-InstallLog
-Say "  Progress is also logged to $script:InstallLogPath"
-Say '  Every step prints a timestamp, so if this window stops changing, that'
-Say '  line is where it stopped.'
-Say ''
-
-if (-not $BundledExe) {
-    Warn 'No dist\ folder next to deploy.ps1 - this will install Node.js + npm (slow, needs internet).'
-    Warn 'Ship the zip as extracted, with its dist\ subfolder, for the fast bundled install.'
-    Say ''
-}
 
 # --- 0. stop a previous install ---------------------------------------------
 # The running agent holds the log file open; if we reorganised the folder
@@ -923,7 +832,6 @@ if (Test-Path (Join-Path $InstallDir 'config.json')) {
     # A stale lock makes the supervisor believe another instance is alive and
     # it exits without doing anything - drop it while nothing is running.
     Remove-Item (Join-Path $InstallDir 'supervisor.lock') -Force -ErrorAction SilentlyContinue
-    Suspend-Keeper
     Ok 'Previous agent stopped'
     Say ''
 
@@ -970,40 +878,17 @@ if (-not $ServerUrl -or -not $AgentKey) {
     if (-not $NonInteractive) {
         Say ''
         Say 'Press Enter to accept the value shown in [brackets].'
-        $i = Ask " Dashboard server URL [$ServerUrl]"
+        $i = Read-Host " Dashboard server URL [$ServerUrl]"
         if ($i) { $ServerUrl = $i }
-        $k = Ask " Agent key [$AgentKey]"
+        $k = Read-Host " Agent key [$AgentKey]"
         if ($k) { $AgentKey = $k }
         Say ''
     }
 }
 if (-not $AgentKey) {
     Fail 'No agent key provided. Pass -AgentKey "..." or edit agent\config.json first.'
-    Stop-InstallLog
     exit 1
 }
-# Strip trailing slashes so "$ServerUrl/api/health" never becomes "//api/health"
-# (Express answers 404 for a double slash and the check falsely reports the
-# dashboard as unreachable).
-$ServerUrl = "$ServerUrl".TrimEnd('/')
-
-# --- 2a. machine (PC) name --------------------------------------------------
-# The name shown on the dashboard for this PC - not necessarily the Windows
-# computer name. Interactive installs prompt; -MachineName / -NonInteractive
-# use the value passed (or the previously installed / Windows name when none).
-if (-not $MachineName) {
-    $prevCfg = Read-Json (Join-Path $InstallDir 'config.json')
-    if ($prevCfg -and $prevCfg.machineName) { $MachineName = $prevCfg.machineName }
-}
-$defaultMachineName = if ($MachineName) { $MachineName } else { $env:COMPUTERNAME }
-if (-not $NonInteractive) {
-    Say ''
-    Say 'Name to show on the dashboard for this PC.'
-    $m = Ask " PC name [$defaultMachineName]"
-    if ($m) { $MachineName = $m } else { $MachineName = $defaultMachineName }
-    Say ''
-}
-if (-not $MachineName) { $MachineName = $env:COMPUTERNAME }
 
 # --- 2b. uninstall password -------------------------------------------------
 # The employee must not be able to remove the agent. Only a salted SHA-256
@@ -1021,7 +906,7 @@ if ($installedCfg) {
 }
 $requestedPw = $SetUninstallPassword
 if (-not $requestedPw -and -not $existingHash -and -not $NonInteractive) {
-    $entered = Ask ' Uninstall password (Enter to auto-generate)'
+    $entered = Read-Host ' Uninstall password (Enter to auto-generate)'
     if ($entered) { $requestedPw = $entered }
 }
 $uninstallSecret = New-UninstallSecret `
@@ -1039,10 +924,10 @@ Ok 'Agent files copied'
 Step 'Writing configuration'
 $shots = -not $DisableScreenshots
 Write-AgentConfig -Path (Join-Path $InstallDir 'config.json') `
-    -Server $ServerUrl -Key $AgentKey -Machine $MachineName -ShotInterval $ScreenshotIntervalSec -Shots $shots `
+    -Server $ServerUrl -Key $AgentKey -ShotInterval $ScreenshotIntervalSec -Shots $shots `
     -Security $uninstallSecret.block
 Ok "Server:  $ServerUrl"
-Ok "Machine: $MachineName"
+Ok "Machine: $env:COMPUTERNAME"
 Ok "Screenshots: $(if ($shots) { "every ${ScreenshotIntervalSec}s" } else { 'disabled' })"
 if ($freshPw) {
     Ok 'Uninstall password generated (shown once):'
@@ -1070,7 +955,6 @@ Protect-AgentFolder -Dir $InstallDir
 # --- 6. tasks ---------------------------------------------------------------
 Step 'Registering startup + watchdog tasks'
 Register-AgentTasks -NodeExe $nodeExe -WorkDir $InstallDir
-Resume-Keeper
 
 # --- 7. start ---------------------------------------------------------------
 Step 'Starting agent'
@@ -1102,7 +986,7 @@ Say '  DEPLOYMENT COMPLETE'
 Say '========================================================'
 Say "  Agent folder : $InstallDir"
 Say "  Dashboard    : $ServerUrl"
-Say "  Machine name : $MachineName"
+Say "  Machine name : $env:COMPUTERNAME"
 Say ''
     Say '  Behaviour:'
     Say '   - runs at PC startup (before logon) and at every user logon'
@@ -1112,10 +996,7 @@ Say ''
     }
     Say '   - restarts within 1 minute if it is killed or crashes'
 Say '   - resumes automatically after sleep/hibernate (StartWhenAvailable)'
-    Say '   - streams activity to the dashboard every 10 s'
-    if ($shots) {
-        Say "   - captures a screenshot every ${ScreenshotIntervalSec}s ($([int]($ScreenshotIntervalSec / 60)) minute(s))"
-    }
+Say '   - streams activity to the dashboard every 10 s'
 Say '   - buffers offline - events queue to disk until the server is back'
 Say '   - install folder is read-only for the logged-in user'
 Say ''
@@ -1123,5 +1004,4 @@ Say '  Check anytime:   powershell -ExecutionPolicy Bypass -File deploy.ps1 -Sta
 Say '  Remove anytime:  powershell -ExecutionPolicy Bypass -File deploy.ps1 -Uninstall'
 Say '                    (prompts for the uninstall password set above)'
 Say '========================================================'
-Stop-InstallLog
 exit 0

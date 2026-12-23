@@ -1,16 +1,18 @@
-'use strict';
 const EventEmitter = require('events');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
+const https = require('https');
 
 const { parseArgs, applyProfile, loadConfig, userTag, appendLog, statePath } = require('./lib');
 
-const AGENT_VERSION = require('./package.json').version;
+const AGENT_VERSION = '2.2.0';
 
-// Session context flags must be applied before any monitor reads os.homedir()
-// or process.env vars, otherwise a supervisor launching us from a different
-// context would pollute the wrong user.
+// Session context flags (--profile/--user/--session) must be applied before any
+// monitor reads os.homedir() / process.env.LOCALAPPDATA, otherwise a supervisor
+// launching us from Session 0 would pollute the SYSTEM profile instead of the
+// logged-in employee's.
 const cliArgs = parseArgs(process.argv.slice(2));
 applyProfile(cliArgs.profile, cliArgs.user, cliArgs.session);
 
@@ -39,9 +41,6 @@ class MonitoringAgent extends EventEmitter {
     if (this.config.outboxFile) {
       this.outboxPath = statePath(this.config.outboxFile);
     }
-
-    this.platform = process.platform;
-    this.isMacOS = process.platform === 'darwin';
   }
 
   log(message) {
@@ -152,8 +151,7 @@ class MonitoringAgent extends EventEmitter {
         machine_name: this.config.machineName,
         hostname: os.hostname(),
         ip: this.getLocalIP(),
-        agent_version: AGENT_VERSION,
-        platform: process.platform
+        agent_version: AGENT_VERSION
       });
     } catch (e) { /* offline is fine - heartbeat retries */ }
   }
@@ -168,11 +166,7 @@ class MonitoringAgent extends EventEmitter {
     return '127.0.0.1';
   }
 
-  // `options.timeoutMs` lets a caller give a slow/large request (screenshots)
-  // more time than the small activity batches. It was previously ignored, so a
-  // multi-MB screenshot upload was always cut off at 15s and re-queued.
-  post(endpoint, body, options = {}) {
-    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 15000;
+  post(endpoint, body) {
     return new Promise((resolve, reject) => {
       let url;
       try {
@@ -181,7 +175,7 @@ class MonitoringAgent extends EventEmitter {
         return reject(new Error('invalid serverUrl: ' + this.config.serverUrl));
       }
       const data = JSON.stringify(body);
-      const client = url.protocol === 'https:' ? require('https') : require('http');
+      const client = url.protocol === 'https:' ? https : http;
       const req = client.request({
         hostname: url.hostname,
         port: url.port || (url.protocol === 'https:' ? 443 : 80),
@@ -192,11 +186,10 @@ class MonitoringAgent extends EventEmitter {
           'X-Agent-Key': this.config.agentKey,
           'Content-Length': Buffer.byteLength(data)
         },
-        timeout: timeoutMs
+        timeout: 15000
       }, (res) => {
         let raw = '';
         res.on('data', (chunk) => { raw += chunk; });
-        res.on('error', reject);
         res.on('end', () => {
           let parsed = null;
           try { parsed = JSON.parse(raw); } catch (e) { parsed = { error: raw.slice(0, 200) }; }
@@ -205,13 +198,13 @@ class MonitoringAgent extends EventEmitter {
             if (res.statusCode === 401) {
               return reject(new Error(`authentication rejected - check agentKey matches the server (${msg})`));
             }
-            return reject(new Error(`HTTP ${res.statusCode}: ${msg}`));
+            return reject(new Error(msg));
           }
           resolve(parsed);
         });
       });
       req.on('error', reject);
-      req.setTimeout(timeoutMs, () => { req.destroy(new Error(`timeout after ${Math.round(timeoutMs / 1000)}s`)); });
+      req.setTimeout(15000, () => { req.destroy(new Error('timeout')); });
       req.write(data);
       req.end();
     });
@@ -226,7 +219,6 @@ class MonitoringAgent extends EventEmitter {
     this.log(`Machine: ${this.config.machineName}`);
     this.log(`Server:  ${this.config.serverUrl}`);
     this.log(`User:    ${this.userName} (session ${this.sessionId || 'n/a'})`);
-    this.log(`Platform: ${this.platform}${this.isMacOS ? ' (macOS)' : ''}`);
 
     this.loadOutbox();
     this.isRunning = true;
@@ -236,37 +228,26 @@ class MonitoringAgent extends EventEmitter {
     this.sendHeartbeat();
     this.flushEvents();
 
-    if (this.isMacOS) {
-      const macos = require('./monitors/macos');
-      this.monitors.macos = new macos.MacosAgent(this);
+    const { ActivityMonitor } = require('./monitors/activity-monitor');
+    const { WebsiteMonitor } = require('./monitors/website-monitor');
+    const { FileMonitor } = require('./monitors/file-monitor');
+    const { SystemMonitor } = require('./monitors/system-monitor');
+    const { ScreenshotMonitor } = require('./monitors/screenshot-monitor');
+    const { UsbMonitor } = require('./monitors/usb-monitor');
+
+    this.monitors.activity = new ActivityMonitor(this);
+    this.monitors.website = new WebsiteMonitor(this);
+    this.monitors.file = new FileMonitor(this);
+    this.monitors.system = new SystemMonitor(this);
+    this.monitors.screenshot = new ScreenshotMonitor(this);
+    this.monitors.usb = new UsbMonitor(this);
+
+    for (const [name, monitor] of Object.entries(this.monitors)) {
       try {
-        await this.monitors.macos.start();
-        this.log('Monitor started: macos');
+        await monitor.start();
+        this.log(`Monitor started: ${name}`);
       } catch (e) {
-        this.log(`Error starting macos monitor: ${e.message}`);
-      }
-    } else {
-      const { ActivityMonitor } = require('./monitors/activity-monitor');
-      const { WebsiteMonitor } = require('./monitors/website-monitor');
-      const { FileMonitor } = require('./monitors/file-monitor');
-      const { SystemMonitor } = require('./monitors/system-monitor');
-      const { ScreenshotMonitor } = require('./monitors/screenshot-monitor');
-      const { UsbMonitor } = require('./monitors/usb-monitor');
-
-      this.monitors.activity = new ActivityMonitor(this);
-      this.monitors.website = new WebsiteMonitor(this);
-      this.monitors.file = new FileMonitor(this);
-      this.monitors.system = new SystemMonitor(this);
-      this.monitors.screenshot = new ScreenshotMonitor(this);
-      this.monitors.usb = new UsbMonitor(this);
-
-      for (const [name, monitor] of Object.entries(this.monitors)) {
-        try {
-          await monitor.start();
-          this.log(`Monitor started: ${name}`);
-        } catch (e) {
-          this.log(`Error starting ${name} monitor: ${e.message}`);
-        }
+        this.log(`Error starting ${name} monitor: ${e.message}`);
       }
     }
 
@@ -297,23 +278,14 @@ process.on('SIGTERM', () => agent.stop().then(() => process.exit(0)));
 process.on('SIGINT', () => agent.stop().then(() => process.exit(0)));
 
 process.on('uncaughtException', (err) => {
-  const detail = err && (err.stack || err.message) ? (err.stack || err.message) : String(err);
-  agent.log(`Uncaught exception: ${detail}`);
+  agent.log(`Uncaught exception: ${err.message}`);
   try { agent.saveOutbox(); } catch (e) {}
-  // Keep running: launchd would restart us, but the same crash would just
-  // repeat while the dashboard sees an agent that keeps dying. Staying alive
-  // keeps heartbeats and every healthy monitor flowing; the crash is logged.
+  process.exit(1);
 });
-process.on('unhandledRejection', (reason) => {
-  const detail = reason && (reason.stack || reason.message) ? (reason.stack || reason.message) : String(reason);
-  agent.log(`Unhandled rejection: ${detail}`);
-});
-process.on('exit', (code) => {
-  try { agent.log(`Process exiting (code ${code})`); } catch (e) {}
-});
+process.on('unhandledRejection', (reason) => agent.log(`Unhandled rejection: ${reason}`));
 
 agent.start().catch((err) => {
-  agent.log(`Failed to start: ${err && (err.stack || err.message) ? (err.stack || err.message) : err}`);
+  agent.log(`Failed to start: ${err.message}`);
   process.exit(1);
 });
 
