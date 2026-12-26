@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Corp Monitor</string>
+    <string name="admin_description">Company device monitoring agent. Required for security policy enforcement.</string>
+    <string name="notification_channel">Monitoring</string>
+    <string name="notification_title">Device monitoring active</string>
+    <string name="notification_text">Company policy enforcement is running.</string>
+</resources>

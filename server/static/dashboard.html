@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Employee Activity Monitor</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  :root{--bg:#0b1220;--card:#121a2b;--border:#1f2a44;--accent:#3b82f6;--green:#22c55e;--amber:#f59e0b;--red:#ef4444;--text:#e2e8f0;--muted:#94a3b8}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,Segoe UI,Roboto,sans-serif}
+  header{display:flex;align-items:center;justify-content:space-between;padding:14px 22px;border-bottom:1px solid var(--border);background:#0e1626;position:sticky;top:0;z-index:20}
+  header h1{font-size:16px;margin:0;font-weight:650}
+  header a{color:var(--muted);text-decoration:none;font-size:13px}
+  .wrap{padding:20px;max-width:1400px;margin:0 auto}
+  .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:20px}
+  .stat{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px}
+  .stat .v{font-size:26px;font-weight:700}
+  .stat .l{color:var(--muted);font-size:12px;margin-top:4px}
+  .layout{display:grid;grid-template-columns:280px 1fr;gap:16px}
+  @media(max-width:900px){.layout{grid-template-columns:1fr}}
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:16px;margin-bottom:16px}
+  .panel h2{margin:0 0 12px;font-size:14px;font-weight:650;color:#cbd5e1}
+  .device{padding:10px 12px;border-radius:8px;cursor:pointer;border:1px solid transparent;margin-bottom:6px}
+  .device:hover{background:#17233a}
+  .device.active{background:#1a2740;border-color:var(--accent)}
+  .device .n{font-size:13px;font-weight:600}
+  .device .m{font-size:11px;color:var(--muted);margin-top:2px}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:var(--red)}
+  .dot.on{background:var(--green)}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border)}
+  th{color:var(--muted);font-weight:500;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+  tr:hover td{background:#152038}
+  .tabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .tab{padding:7px 12px;border-radius:8px;background:#0e1626;border:1px solid var(--border);cursor:pointer;font-size:13px;color:var(--muted)}
+  .tab.active{background:var(--accent);border-color:var(--accent);color:#fff}
+  .page{display:none}.page.active{display:block}
+  #map{height:360px;border-radius:10px;background:#0e1626}
+  .bar{height:8px;background:#0e1626;border-radius:4px;overflow:hidden;min-width:80px}
+  .bar>i{display:block;height:100%;background:var(--accent)}
+  .muted{color:var(--muted);font-size:12px}
+  .badge{font-size:11px;padding:2px 7px;border-radius:99px;background:#1e293b;color:#cbd5e1}
+  .badge.in{background:#14532d;color:#86efac}.badge.out{background:#1e3a5f;color:#93c5fd}.badge.miss{background:#7f1d1d;color:#fca5a5}
+  audio{width:100%;height:36px}
+  .empty{color:var(--muted);font-size:13px;padding:20px;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>Employee Activity Monitor</h1>
+  <div class="muted"><span id="clock"></span> · <a href="logout">Sign out</a></div>
+</header>
+
+<div class="wrap">
+  <div class="stats" id="stats"></div>
+
+  <div class="layout">
+    <div class="panel">
+      <h2>Devices</h2>
+      <div id="devices"><div class="empty">Loading…</div></div>
+      <div class="muted" style="margin-top:10px">Auto-refreshes every 15s</div>
+    </div>
+
+    <div>
+      <div class="panel">
+        <div class="tabs">
+          <div class="tab active" data-p="usage">App Usage</div>
+          <div class="tab" data-p="files">Files</div>
+          <div class="tab" data-p="calls">Calls</div>
+          <div class="tab" data-p="loc">Location</div>
+          <div class="tab" data-p="viol">Violations</div>
+        </div>
+
+        <div class="page active" id="p-usage">
+          <div class="muted" id="usage-sub" style="margin-bottom:10px">Select a device</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px" id="usage-grid">
+            <div><canvas id="usageChart" height="220"></canvas></div>
+            <div>
+              <table>
+                <thead><tr><th>App</th><th>Time</th><th>Sessions</th></tr></thead>
+                <tbody id="usageBody"><tr><td colspan="3" class="empty">—</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="page" id="p-files">
+          <table>
+            <thead><tr><th>Time</th><th>File</th><th>Size</th></tr></thead>
+            <tbody id="filesBody"><tr><td colspan="3" class="empty">—</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="page" id="p-calls">
+          <table>
+            <thead><tr><th>Time</th><th>Number</th><th>Dir</th><th>Duration</th><th>Recording</th></tr></thead>
+            <tbody id="callsBody"><tr><td colspan="5" class="empty">—</td></tr></tbody>
+          </table>
+        </div>
+
+        <div class="page" id="p-loc">
+          <div id="map"></div>
+          <div class="muted" style="margin-top:8px" id="locSub">No points</div>
+        </div>
+
+        <div class="page" id="p-viol">
+          <table>
+            <thead><tr><th>Time</th><th>Type</th><th>Detail</th></tr></thead>
+            <tbody id="violBody"><tr><td colspan="3" class="empty">—</td></tr></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $=s=>document.querySelector(s);
+let devices=[],current=null,usageChart=null,map=null,markers=null;
+
+function fmtTs(ts){return ts?new Date(ts*1000).toLocaleString():'—'}
+function fmtDur(ms){
+  if(ms==null)return '—';
+  const s=Math.round(ms/1000);
+  if(s<60)return s+'s';
+  const m=Math.floor(s/60),r=s%60;
+  if(m<60)return m+'m '+r+'s';
+  const h=Math.floor(m/60);
+  return h+'h '+(m%60)+'m';
+}
+function fmtSize(b){if(b==null)return '—';if(b<1024)return b+' B';if(b<1048576)return (b/1024).toFixed(1)+' KB';return (b/1048576).toFixed(1)+' MB'}
+async function api(path){
+  // support both root (/api/v1/...) and reverse-proxy (/android/api/v1/...) mounts
+  const p = path.startsWith('/') ? path.slice(1) : path;
+  const r = await fetch(p);
+  if(r.status===401){location.href='';throw new Error('auth')}
+  return r.json();
+}
+
+async function loadStats(){
+  const s=await api('/api/v1/dashboard/overview');
+  $('#stats').innerHTML=[
+    ['Devices',s.devices],['Active (5m)',s.active],['Events',s.events],
+    ['Call recordings',s.calls],['Policy violations',s.violations]
+  ].map(([l,v])=>`<div class="stat"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
+}
+
+async function loadDevices(){
+  const d=await api('/api/v1/dashboard/devices');
+  devices=d.devices;
+  const el=$('#devices');
+  if(!devices.length){el.innerHTML='<div class="empty">No devices registered</div>';return}
+  el.innerHTML=devices.map(x=>{
+    const on=x.last_seen && (Date.now()/1000-x.last_seen)<300;
+    return `<div class="device ${current===x.id?'active':''}" data-id="${x.id}">
+      <div class="n"><span class="dot ${on?'on':''}"></span>${esc(x.name)}</div>
+      <div class="m">${esc(x.model||'')} · Android ${esc(x.android_version||'?')}</div>
+      <div class="m">Last seen: ${fmtTs(x.last_seen)}</div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.device').forEach(n=>n.onclick=()=>selectDevice(n.dataset.id));
+  if(!current&&devices.length)selectDevice(devices[0].id);
+}
+
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+
+async function selectDevice(id){
+  current=id;
+  document.querySelectorAll('.device').forEach(n=>n.classList.toggle('active',n.dataset.id===id));
+  const dev=devices.find(d=>d.id===id);
+  $('#usage-sub').textContent=dev?`${dev.name} — last 7 days`:'';
+  await Promise.all([loadUsage(),loadFiles(),loadCalls(),loadLoc(),loadViol()]);
+}
+
+async function loadUsage(){
+  if(!current)return;
+  const d=await api(`/api/v1/dashboard/device/${current}/usage?days=7`);
+  const apps=d.apps||[];
+  const ctx=$('#usageChart').getContext('2d');
+  const labels=apps.map(a=>a.package.replace(/^.*\./,''));
+  const data=apps.map(a=>+(a.total_ms/3600000).toFixed(2));
+  if(usageChart)usageChart.destroy();
+  usageChart=new Chart(ctx,{
+    type:'bar',
+    data:{labels,datasets:[{label:'Hours',data,backgroundColor:'#3b82f6'}]},
+    options:{
+      indexAxis:'y',
+      plugins:{legend:{display:false}},
+      scales:{
+        x:{grid:{color:'#1f2a44'},ticks:{color:'#94a3b8'}},
+        y:{grid:{color:'#1f2a44'},ticks:{color:'#94a3b8',font:{size:10}}}
+      }
+    }
+  });
+  const max=Math.max(...apps.map(a=>a.total_ms),1);
+  $('#usageBody').innerHTML=apps.length?apps.map(a=>`<tr>
+    <td>${esc(a.package)}</td>
+    <td>${fmtDur(a.total_ms)}</td>
+    <td>${a.sessions}</td>
+  </tr>`).join(''):'<tr><td colspan="3" class="empty">No data</td></tr>';
+}
+
+async function loadFiles(){
+  if(!current)return;
+  const d=await api(`/api/v1/dashboard/device/${current}/files`);
+  const rows=d.files||[];
+  $('#filesBody').innerHTML=rows.length?rows.map(f=>`<tr>
+    <td class="muted">${fmtTs(f.ts)}</td>
+    <td style="word-break:break-all">${esc(f.path)}</td>
+    <td>${fmtSize(f.size)}</td>
+  </tr>`).join(''):'<tr><td colspan="3" class="empty">No file activity</td></tr>';
+}
+
+async function loadCalls(){
+  if(!current)return;
+  const d=await api(`/api/v1/dashboard/device/${current}/calls`);
+  const rows=d.calls||[];
+  $('#callsBody').innerHTML=rows.length?rows.map(c=>`<tr>
+    <td class="muted">${fmtTs(c.ts)}</td>
+    <td>${esc(c.number||'unknown')}</td>
+    <td><span class="badge ${c.direction==='inbound'?'in':c.direction==='outbound'?'out':'miss'}">${esc(c.direction||'?')}</span></td>
+    <td>${fmtDur(c.duration_ms)}</td>
+    <td><audio controls preload="none" src="${c.url}"></audio></td>
+  </tr>`).join(''):'<tr><td colspan="5" class="empty">No call recordings</td></tr>';
+}
+
+async function loadLoc(){
+  if(!current)return;
+  const d=await api(`/api/v1/dashboard/device/${current}/locations`);
+  const pts=d.points||[];
+  if(!map){
+    map=L.map('map').setView([20.5,78.9],4);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+    markers=L.layerGroup().addTo(map);
+  }
+  markers.clearLayers();
+  if(pts.length){
+    const latlngs=pts.map(p=>[p.lat,p.lon]);
+    L.polyline(latlngs,{color:'#3b82f6',weight:2,opacity:.6}).addTo(markers);
+    pts.slice(0,100).reverse().forEach((p,i)=>{
+      L.circleMarker([p.lat,p.lon],{radius:4,color:'#3b82f6',fill:'#3b82f6'})
+        .bindPopup(`${fmtTs(p.ts)}<br/>acc ±${p.accuracy?Math.round(p.accuracy):'?'}m`).addTo(markers);
+    });
+    map.fitBounds(latlngs,{padding:[20,20]});
+    $('#locSub').textContent=`${pts.length} points (last 7 days)`;
+  }else{
+    $('#locSub').textContent='No location points';
+  }
+}
+
+async function loadViol(){
+  if(!current)return;
+  const d=await api(`/api/v1/dashboard/device/${current}/violations`);
+  const rows=d.violations||[];
+  $('#violBody').innerHTML=rows.length?rows.map(v=>`<tr>
+    <td class="muted">${fmtTs(v.ts)}</td>
+    <td><span class="badge">${esc(v.type)}</span></td>
+    <td>${esc(v.extra||'')}</td>
+  </tr>`).join(''):'<tr><td colspan="3" class="empty">No violations — all policies enforced</td></tr>';
+}
+
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');
+  $('#p-'+t.dataset.p).classList.add('active');
+  if(t.dataset.p==='loc'&&map)setTimeout(()=>map.invalidateSize(),50);
+});
+
+function tick(){$('#clock').textContent=new Date().toLocaleTimeString()}
+tick();setInterval(tick,1000);
+
+async function refresh(){
+  try{await Promise.all([loadStats(),loadDevices()]);}catch(e){}
+}
+refresh();
+setInterval(refresh,15000);
+</script>
+</body>
+</html>

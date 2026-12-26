@@ -1,0 +1,28 @@
+# Build outputs
+*.apk
+*.aab
+build/
+.gradle/
+.kotlin/
+local.properties
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Runtime data (server)
+server/data/
+*.db
+*.db-wal
+*.db-shm
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
